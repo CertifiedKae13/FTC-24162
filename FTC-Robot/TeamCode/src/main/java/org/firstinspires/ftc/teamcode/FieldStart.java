@@ -17,8 +17,4 @@ public final class FieldStart {
     public static final double Y_IN = 0.0;     // TUNABLE: slide along the wall; keep out of the LOADING ZONE
     public static final double HEADING_DEG = 0.0;  // facing +X (toward blue / the hives); BLUE: X=+63, heading 180
 
-    /** "Go home" target: field center, facing +X. Change here if home should be elsewhere. */
-    public static final double HOME_X_IN = 0.0;
-    public static final double HOME_Y_IN = 0.0;
-    public static final double HOME_HEADING_DEG = 0.0;
 }

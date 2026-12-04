@@ -41,6 +41,7 @@ public class AutoConfig {
     public static double LIGHT_ABORTED = 0.277;        // red
     public static double LIGHT_OFF = 0.0;
     // Limelight AprilTag vision (LimelightVision)
+    public static boolean LL_ENABLED = false;          // MASTER SWITCH: false = the Limelight is not used anywhere (set true to turn it back on)
     public static double LL_PIPELINE = 0;              // slot of your AprilTag pipeline on the Limelight
     public static double LL_POLL_HZ = 100;             // how often to ask the Limelight for data
     public static double LL_MAX_STALENESS_MS = 100;    // older than this = "stale", treated as no valid target

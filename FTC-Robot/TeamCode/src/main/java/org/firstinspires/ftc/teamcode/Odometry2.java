@@ -82,29 +82,6 @@ public class Odometry2 {
    // STARTING VALUES - tune on the robot (lower DECEL / raise GAIN to brake earlier / harder).
    private static final double TURN_DECEL_DPS2 = 550.0;  // deg/s^2; was 300 (scaled with the higher power)
    private static final double TURN_BRAKE_GAIN = 0.0045; // power per deg/s over the envelope; was 0.002
-   // Home-hold mode (X): return to FieldStart.HOME_* when moved away.
-   // ---- HOME RETURN: used ONLY while home-hold is returning. These now equal the normal (aggressive)
-   // values above by reference; replace a reference with a number to tune the return separately.
-   private static final double HOME_HOLD_POS_DEADBAND_IN = 0.5;       // was 0.75
-   private static final double HOME_HOLD_HEADING_DEADBAND_DEG = 1.5;  // was 2.0
-   private static final double HOME_HOLD_DELAY_S = 0.1;      // was 0.3: must stay displaced this long
-   private static final double HOME_HOLD_COOLDOWN_S = 0.5;   // was 1.0: pause after any return attempt
-   private static final int HOME_HOLD_MAX_FAILS = 3;         // consecutive failed returns before lockout
-   private static final double RET_DIST_MAX_POWER = DIST_MAX_POWER;     // was 0.6 x 0.5 scale = 0.30
-   private static final double RET_DIST_KP = DIST_KP;          // power per inch (normal 0.0203)
-   private static final double RET_DIST_KD = DIST_KD;         // power per in/s (normal 0.0038): more braking
-   private static final double RET_POWER_SLEW_PER_S = POWER_SLEW_PER_S;   // normal 1.2: reach full power quicker
-   private static final double RET_TURN_MAX_POWER = TURN_MAX_POWER;    // was 0.30 x 0.5 scale = 0.15
-   private static final double RET_TURN_KP = TURN_KP;          // normal 0.012
-   private static final double RET_TURN_KD = TURN_KD;         // normal 0.001
-   private static final double RET_HOLD_KP = HOLD_KP;          // heading hold while driving (normal 0.012)
-   private static final double RET_HOLD_KD = HOLD_KD;         // (normal 0.001)
-   private static final double RET_HOLD_MAX_POWER = HOLD_MAX_POWER;    // normal 0.25
-   private static final double RET_TURN_SLEW_PER_S = TURN_SLEW_PER_S;    // normal 1.0
-   private static final double RET_TURN_DECEL_DPS2 = TURN_DECEL_DPS2;  // normal 300: envelope scaled with power
-   private static final double RET_TURN_BRAKE_GAIN = TURN_BRAKE_GAIN;  // normal 0.002: brake harder over envelope
-   private static final double RET_ARRIVAL_SETTLE_S = ARRIVAL_SETTLE_S;  // normal 0.25
-   private static final double RET_TURN_SETTLE_S = TURN_SETTLE_S;     // normal 0.15
    private static final double TURN_TIMEOUT_S = 8.0;
    private static final double TURN_HARD_CAP_S = 10.0;  // absolute limit on a whole turn phase
    private static final double TURN_PROGRESS_EPS_DEG = 1.0;   // required error decrease ...
@@ -119,8 +96,6 @@ public class Odometry2 {
    private static final double RESET_MIN_WAIT_S = 0.50;
    private static final double VELOCITY_WINDOW_S = 0.04;
    private static final double MAX_SAMPLE_GAP_S = 0.25;
-   private static final double STEP_IN = 1.0;
-   private static final double HEADING_STEP_DEG = 5.0;
 
 
    private enum NavState { IDLE, TURNING, DRIVING }
@@ -145,12 +120,7 @@ public class Odometry2 {
    private double phaseStarted, resetStarted;
    private int turnDirLock;           // 0 = none, +1 = locked CCW (near-180 turn)
    private double turnBrake;
-   private boolean homeHold, homeReturn;   // home-hold mode on / currently returning
    private double speedScale = 1.0;    // caps drive/turn/hold power (autonomous test speed limit)
-   private boolean manualDriving;          // driver sticks active: automatic return is paused
-   private boolean homeLockedOut;          // too many failed returns; cleared by sticks or toggle
-   private int homeFailCount;
-   private double homeAwaySince = -1.0, homeCooldownUntil;
    private boolean targetHeld;      // driver set a target: do not follow the pose
    private double turnToleranceTime;   // seconds inside TURN_TOLERANCE_DEG during the turn phase
    private double bestTurnError = Double.POSITIVE_INFINITY, lastTurnProgressTime = -1.0;
@@ -345,82 +315,6 @@ public class Odometry2 {
            setVelocityAnchor(now);
        }
        updateTargetFollow();
-       updateHomeHold();
-   }
-
-   /** Home-hold mode: if displaced from the home pose (and idle/ready), drive back and re-hold. */
-   private void updateHomeHold() {
-       if (!homeHold) return;
-       double now = clock.seconds();
-       if (manualDriving || homeLockedOut) { homeAwaySince = -1.0; return; }
-       if (navState != NavState.IDLE || isResetting() || !isReady()) { homeAwaySince = -1.0; return; }
-       double dist = Math.hypot(FieldStart.HOME_X_IN - getX(), FieldStart.HOME_Y_IN - getY());
-       double headingErr = Math.abs(wrapSignedDeg(FieldStart.HOME_HEADING_DEG - getHeadingDeg()));
-       boolean away = dist > HOME_HOLD_POS_DEADBAND_IN || headingErr > HOME_HOLD_HEADING_DEADBAND_DEG;
-       if (!away) { homeAwaySince = -1.0; return; }
-       if (homeAwaySince < 0.0) homeAwaySince = now;
-       if (now - homeAwaySince < HOME_HOLD_DELAY_S || now < homeCooldownUntil) return;
-       setHomeTarget();
-       homeReturn = true;
-       startNavigation();
-       if (!isNavigating()) { homeReturn = false; recordHomeFailure(); }
-       else lastResult = "HOME HOLD: RETURNING";
-   }
-
-   private void setHomeTarget() {
-       targetX = FieldStart.HOME_X_IN;
-       targetY = FieldStart.HOME_Y_IN;
-       targetHeading = normalize360(FieldStart.HOME_HEADING_DEG);
-       targetHeld = true;
-   }
-
-   /** X button: toggle home-hold. Turning it off also cancels a return in progress. */
-   public void toggleHomeHold() {
-       if (homeHold) {
-           homeHold = false;
-           homeAwaySince = -1.0;
-           homeLockedOut = false;
-           homeFailCount = 0;
-           cancelNavigation();
-           lastResult = "HOME HOLD OFF";
-           return;
-       }
-       if (isResetting() || !isReady()) { lastResult = "NOT READY FOR HOME HOLD"; return; }
-       if (isNavigating()) return;
-       homeHold = true;
-       homeAwaySince = -1.0;
-       homeLockedOut = false;
-       homeFailCount = 0;
-       homeCooldownUntil = 0.0;
-       setHomeTarget();
-       lastResult = "HOME HOLD ON";
-   }
-
-   /**
-    * Call every loop with whether the driver sticks are active. While true the automatic return is
-    * paused (the driver always wins); the mode stays ON and resumes after the sticks are released.
-    * Driver input also clears a failed-return lockout.
-    */
-   public void setManualDriving(boolean active) {
-       manualDriving = active;
-       if (active) { homeLockedOut = false; homeFailCount = 0; }
-   }
-
-   private void recordHomeFailure() {
-       if (++homeFailCount >= HOME_HOLD_MAX_FAILS) {
-           homeLockedOut = true;
-           lastResult = "HOME HOLD: RETURN FAILED -- RETRYING PAUSED";
-       }
-   }
-
-   public boolean isHomeHold() { return homeHold; }
-
-   public String getHomeHoldState() {
-       if (!homeHold) return "OFF";
-       if (homeLockedOut) return "ON (LOCKED OUT: return failed, move sticks or toggle X)";
-       if (manualDriving) return "ON (paused: manual)";
-       if (homeReturn) return "ON (returning)";
-       return "ON";
    }
 
    /** Heading error for control. A near-180 turn keeps its starting direction (no mid-turn flip). */
@@ -435,7 +329,6 @@ public class Odometry2 {
 
    /** Idle: while stationary, the target follows the pose unless the driver set one (held). */
    private void updateTargetFollow() {
-       if (homeHold) return;       // home-hold keeps the target at home
        if (navState != NavState.IDLE || isResetting() || !referenceReady || !motionUsable()) return;
        if (!isStationary()) return;
        if (targetHeld) {
@@ -486,29 +379,6 @@ public class Odometry2 {
    public boolean canDriveManually() { return !isResetting() && !"CALIBRATING".equals(status); }
 
 
-   public void processInputs(boolean up, boolean down, boolean left, boolean right,
-                             boolean x, boolean b, boolean y) {
-       if (isNavigating() || isResetting()) return;
-       if (homeHold) {
-           if (up || down || left || right || x || b || y) lastResult = "HOME HOLD ON: targets locked";
-           return;
-       }
-       if (!isReady()) {
-           if (up || down || left || right || x || b || y) lastResult = "NOT READY FOR NAVIGATION";
-           return;
-       }
-       // Field axes, not rotated by heading: a Y step can never change X (and vice versa).
-       double dx = ((right ? 1 : 0) - (left ? 1 : 0)) * STEP_IN;
-       double dy = ((up ? 1 : 0) - (down ? 1 : 0)) * STEP_IN;
-       double dh = ((x ? 1 : 0) - (b ? 1 : 0)) * HEADING_STEP_DEG;
-       targetX += dx;
-       targetY += dy;
-       targetHeading = normalize360(targetHeading + dh);
-       if (dx != 0.0 || dy != 0.0 || dh != 0.0) targetHeld = true;
-       if (y) startNavigation();
-   }
-
-
    public void startNavigation() {
        if (isNavigating()) return;
        if (drivetrain == null || !isReady() || !targetsFinite()) {
@@ -543,6 +413,8 @@ public class Odometry2 {
    private static final double BRAKE_KV = 0.012;   // power per in/s of motion, pushing against it
    private static final double BRAKE_KW = 0.003;   // power per deg/s of rotation, pushing against it
    private static final double BRAKE_MAX = 0.6;
+   private double brakeMax = BRAKE_MAX;      // TeleOp lowers this (setBrakeMax); autos keep the default
+   public void setBrakeMax(double max) { if (max > 0.0 && max <= BRAKE_MAX) brakeMax = max; }
 
    /**
     * Active brake: drive briefly AGAINST the measured motion so the robot stops instead of sliding (BRAKE zero-power
@@ -576,9 +448,9 @@ public class Odometry2 {
        double theta = Math.toRadians(getHeadingDeg());
        double vForward = velocityX * Math.cos(theta) + velocityY * Math.sin(theta);
        double vLeft = -velocityX * Math.sin(theta) + velocityY * Math.cos(theta);
-       double forward = Range.clip(-BRAKE_KV * vForward, -BRAKE_MAX, BRAKE_MAX);
-       double left = Range.clip(-BRAKE_KV * vLeft, -BRAKE_MAX, BRAKE_MAX);
-       double turn = Range.clip(-BRAKE_KW * angularVelocity, -BRAKE_MAX, BRAKE_MAX);
+       double forward = Range.clip(-BRAKE_KV * vForward, -brakeMax, brakeMax);
+       double left = Range.clip(-BRAKE_KV * vLeft, -brakeMax, brakeMax);
+       double turn = Range.clip(-BRAKE_KW * angularVelocity, -brakeMax, brakeMax);
        drivetrain.drive(forward, STRAFE_DIRECTION * left, TURN_DIRECTION * turn, voltageScale);
        return true;
    }
@@ -612,12 +484,11 @@ public class Odometry2 {
 
    /**
     * Set an absolute field target (inches, degrees) for a programmatic navigation. Returns false
-    * (and sets lastResult) if not ready, resetting, navigating, or home-hold is on.
+    * (and sets lastResult) if not ready, resetting, or navigating.
     */
    public boolean setTarget(double xIn, double yIn, double headingDeg) {
        if (!finite(xIn) || !finite(yIn) || !finite(headingDeg)) { lastResult = "INVALID TARGET"; return false; }
        if (isNavigating() || isResetting()) { lastResult = "BUSY"; return false; }
-       if (homeHold) { lastResult = "HOME HOLD ON: targets locked"; return false; }
        if (!isReady()) { lastResult = "NOT READY FOR NAVIGATION"; return false; }
        targetX = xIn;
        targetY = yIn;
@@ -626,20 +497,6 @@ public class Odometry2 {
        return true;
    }
 
-   /** Set (and hold) the target to the field home pose. Press Y to navigate there. */
-   public void goHome() {
-       if (isNavigating() || isResetting()) return;
-       if (homeHold) { lastResult = "HOME HOLD ON: targets locked"; return; }
-       if (!isReady()) {
-           lastResult = "NOT READY FOR NAVIGATION";
-           return;
-       }
-       targetX = FieldStart.HOME_X_IN;
-       targetY = FieldStart.HOME_Y_IN;
-       targetHeading = normalize360(FieldStart.HOME_HEADING_DEG);
-       targetHeld = true;
-       lastResult = "TARGET SET TO HOME";
-   }
 
 
    public void cancelNavigation() {
@@ -659,7 +516,6 @@ public class Odometry2 {
 
 
    private void copyPoseToTargets() {
-       if (homeHold) { setHomeTarget(); return; }   // home-hold overrides every other target
        targetX = getX();
        targetY = getY();
        targetHeading = normalize360(getHeadingDeg());
@@ -715,7 +571,7 @@ public class Odometry2 {
        if (inTolerance && isStationary()) {
            stopDrive();
            if (settledSince < 0) settledSince = now;
-           if (now - settledSince >= pick(TURN_SETTLE_S, RET_TURN_SETTLE_S) * settleScale) {
+           if (now - settledSince >= TURN_SETTLE_S * settleScale) {
                navState = NavState.DRIVING;
                phaseStarted = now;
                settledSince = -1.0;
@@ -728,13 +584,10 @@ public class Odometry2 {
        }
        settledSince = -1.0;
        drivetrain.drive(0, 0, TURN_DIRECTION * turnPower(error,
-               pick(TURN_KP, RET_TURN_KP), pick(TURN_KD, RET_TURN_KD),
-               pick(TURN_MAX_POWER, RET_TURN_MAX_POWER) * speedScale, dt, true), voltageScale);
+               TURN_KP, TURN_KD,
+               TURN_MAX_POWER * speedScale, dt, true), voltageScale);
    }
 
-
-   // Normal vs aggressive (home return) selectors.
-   private double pick(double normal, double homeValue) { return homeReturn ? homeValue : normal; }
 
    private double turnPower(double error, double kp, double kd, double limit, double dt, boolean brake) {
        // The full normalized error drives P. Tolerance is used ONLY for settling.
@@ -745,9 +598,9 @@ public class Odometry2 {
        // in the remaining angle, add extra opposing power.
        turnBrake = 0.0;
        if (brake && angularVelocity * error > 0.0) {
-           double allowed = Math.sqrt(2.0 * pick(TURN_DECEL_DPS2, RET_TURN_DECEL_DPS2) * Math.abs(error));
+           double allowed = Math.sqrt(2.0 * TURN_DECEL_DPS2 * Math.abs(error));
            double excess = Math.abs(angularVelocity) - allowed;
-           if (excess > 0.0) turnBrake = -Math.signum(error) * pick(TURN_BRAKE_GAIN, RET_TURN_BRAKE_GAIN) * excess;
+           if (excess > 0.0) turnBrake = -Math.signum(error) * TURN_BRAKE_GAIN * excess;
        }
        turnFeedforward = 0.0;
        double pd = turnP + turnD;
@@ -782,7 +635,7 @@ public class Odometry2 {
        if (Math.abs(desiredEffort) <= Math.abs(turnEffort)) {
            turnEffort = desiredEffort; // do not delay reducing propulsion
        } else {
-           double step = pick(TURN_SLEW_PER_S, RET_TURN_SLEW_PER_S) * Math.min(dt, 0.05);
+           double step = TURN_SLEW_PER_S * Math.min(dt, 0.05);
            turnEffort += Range.clip(desiredEffort - turnEffort, -step, step);
        }
        // Apply velocity damping AFTER the propulsion slew limiter so braking
@@ -814,7 +667,7 @@ public class Odometry2 {
            stopDrive();
            commandX = commandY = 0.0;
            if (settledSince < 0) settledSince = now;
-           if (now - settledSince >= pick(ARRIVAL_SETTLE_S, RET_ARRIVAL_SETTLE_S) * settleScale) finish("ARRIVED");
+           if (now - settledSince >= ARRIVAL_SETTLE_S * settleScale) finish("ARRIVED");
            return;
        }
        settledSince = -1.0;
@@ -835,25 +688,30 @@ public class Odometry2 {
            } else if (lastPositionProgressTime >= 0.0
                    && now - lastPositionProgressTime
                    > (nearWindowS > 0 && distance <= nearDistIn ? nearWindowS : POSITION_PROGRESS_TIMEOUT_S)) {
-               finish("NO POSITION PROGRESS -- CHECK POD / STRAFE SIGNS");
+               // Stopped creeping INSIDE the caller's arrival window: that is an arrival, not a fault. Reporting it
+               // as "no progress" made the auto re-check the pose after braking, and a robot that drifted a hair
+               // past the window then aborted the whole routine.
+               boolean nearArrival = nearWindowS > 0 && distance <= nearDistIn
+                       && Math.abs(headingError) <= nearHeadDeg;
+               finish(nearArrival ? "ARRIVED" : "NO POSITION PROGRESS -- CHECK POD / STRAFE SIGNS");
                return;
            }
 
-           double speed = pick(DIST_KP, RET_DIST_KP) * distance
+           double speed = DIST_KP * distance
                    + DIST_STATIC * Math.min(distance / STATIC_RAMP_IN, 1.0);
            // Signed damping can oppose travel to brake; no hard minimum power floor.
-           double kd = pick(DIST_KD, RET_DIST_KD);
+           double kd = DIST_KD;
            double requestedX = speed * ex / distance - kd * velocityX;
            double requestedY = speed * ey / distance - kd * velocityY;
            double magnitude = Math.hypot(requestedX, requestedY);
-           double distCap = pick(DIST_MAX_POWER, RET_DIST_MAX_POWER) * speedScale;
+           double distCap = DIST_MAX_POWER * speedScale;
            if (magnitude > distCap) {
                requestedX *= distCap / magnitude;
                requestedY *= distCap / magnitude;
            }
            double dx = requestedX - commandX, dy = requestedY - commandY;
            double delta = Math.hypot(dx, dy);
-           double allowed = pick(POWER_SLEW_PER_S, RET_POWER_SLEW_PER_S) * Math.min(dt, 0.05);
+           double allowed = POWER_SLEW_PER_S * Math.min(dt, 0.05);
            double ratio = delta > allowed && delta > 0.0 ? allowed / delta : 1.0;
            commandX += dx * ratio;
            commandY += dy * ratio;
@@ -861,8 +719,8 @@ public class Odometry2 {
        double theta = Math.toRadians(getHeadingDeg());
        double forward = commandX * Math.cos(theta) + commandY * Math.sin(theta);
        double left = -commandX * Math.sin(theta) + commandY * Math.cos(theta);
-       double turn = turnPower(headingError, pick(HOLD_KP, RET_HOLD_KP), pick(HOLD_KD, RET_HOLD_KD),
-               pick(HOLD_MAX_POWER, RET_HOLD_MAX_POWER) * speedScale, dt, false);
+       double turn = turnPower(headingError, HOLD_KP, HOLD_KD,
+               HOLD_MAX_POWER * speedScale, dt, false);
        drivetrain.drive(forward, STRAFE_DIRECTION * left, TURN_DIRECTION * turn, voltageScale);
    }
 
@@ -879,14 +737,7 @@ public class Odometry2 {
        bestTurnError = Double.POSITIVE_INFINITY;
        lastTurnProgressTime = -1.0;
        turnDirLock = 0;
-       homeReturn = false;
-       homeCooldownUntil = clock.seconds() + HOME_HOLD_COOLDOWN_S;
-       if (homeHold) {
-           setHomeTarget();                                      // always keep the target at home
-           if ("ARRIVED".equals(result)) { homeFailCount = 0; homeLockedOut = false; }
-           else if (!"CANCELLED".equals(result)) recordHomeFailure(); // driver cancels are not failures
-       }
-       targetHeld = homeHold;
+       targetHeld = false;
        stopDrive();
    }
 
@@ -906,13 +757,13 @@ public class Odometry2 {
 
    // Programmatic adjustments stay field-relative; reject changes during motion/reset.
    public void adjustTargetX(double delta) {
-       if (!homeHold && !isNavigating() && isReady() && finite(delta) && finite(targetX + delta)) { targetX += delta; targetHeld = true; }
+       if (!isNavigating() && isReady() && finite(delta) && finite(targetX + delta)) { targetX += delta; targetHeld = true; }
    }
    public void adjustTargetY(double delta) {
-       if (!homeHold && !isNavigating() && isReady() && finite(delta) && finite(targetY + delta)) { targetY += delta; targetHeld = true; }
+       if (!isNavigating() && isReady() && finite(delta) && finite(targetY + delta)) { targetY += delta; targetHeld = true; }
    }
    public void adjustTargetHeading(double delta) {
-       if (!homeHold && !isNavigating() && isReady() && finite(delta) && finite(targetHeading + delta))
+       if (!isNavigating() && isReady() && finite(delta) && finite(targetHeading + delta))
            { targetHeading = normalize360(targetHeading + delta); targetHeld = true; }
    }
    public double getX() { return pose.getX(DistanceUnit.INCH); }
@@ -954,7 +805,6 @@ public class Odometry2 {
        telemetry.addData("Navigation ready", isReady());
        telemetry.addData("Pose (in / deg, field)", "X %.3f Y %.3f H %.1f", getX(), getY(), getHeadingDeg());
        telemetry.addData("Target (in / deg, field)", "X %.3f Y %.3f H %.1f", targetX, targetY, targetHeading);
-       telemetry.addData("HOME HOLD", getHomeHoldState());
        telemetry.addData("Target mode", targetHeld ? "HELD (driver set)" : "FOLLOWING pose");
        telemetry.addData("Error", "%.3f in / %.1f deg",
                Math.hypot(targetX - getX(), targetY - getY()),

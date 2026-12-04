@@ -6,17 +6,6 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 
 import java.util.ArrayList;
 
-/**
- * Manual check of the flower vision, using the SAME validation as Flower Auton (LimelightVision.look per frame, then
- * LimelightVision.summarize over a LL_FLOWER_LOOK_S window, exactly like MainAuto2.lookForSteady). Point the robot
- * at a flower and read the verdict. The robot does not move.
- *
- * It also shows the slot-0 AprilTag reader side by side, because that reader is the ONLY source of
- * "NO VALID TARGET": if the flower line says VALID while the AprilTag line says NO VALID TARGET, the flower
- * script was never the cause.
- *
- * A = flower slot (LL_FLOWER_PIPELINE), B = AprilTag slot (LL_PIPELINE).
- */
 @TeleOp(name = "Flower Vision Test", group = "Tools")
 public class FlowerVisionTest extends LinearOpMode {
     @Override

@@ -30,6 +30,10 @@ public class Drivetrain2 {
     private double appliedVoltageScale = 1.0;
     /** Largest |power| any wheel may get, after voltage compensation. 1.0 = no cap (autos); TeleOp lowers it. */
     private double maxWheelPower = 1.0;
+    /** Largest rise in a wheel's |power| per second. 0 = off (autos); TeleOp turns it on so wheels never jump 0 -> full. */
+    private double maxPowerRisePerS = 0.0;
+    private final double[] lastWheel = new double[4];
+    private long lastWheelNanos;
     private boolean saturated;
     private String status = "STOPPED";
     private String manualAssistStatus = "OFF";
@@ -194,6 +198,7 @@ public class Drivetrain2 {
         frontRightPower = Range.clip(fr * factor, -maxWheelPower, maxWheelPower);
         backLeftPower = Range.clip(bl * factor, -maxWheelPower, maxWheelPower);
         backRightPower = Range.clip(br * factor, -maxWheelPower, maxWheelPower);
+        limitRise();
         writePowers();
         status = fwd == 0.0 && strafe == 0.0 && turn == 0.0 ? "STOPPED" : "DRIVING";
     }
@@ -204,8 +209,42 @@ public class Drivetrain2 {
         maxWheelPower = Math.min(1.0, max);
     }
 
+    /** Limit how fast each wheel's power may grow (per second). Reductions are never slowed. 0 = off. */
+    public void setMaxPowerRisePerSecond(double perSecond) {
+        maxPowerRisePerS = finite(perSecond) && perSecond > 0.0 ? perSecond : 0.0;
+    }
+
+    /** Acceleration limit: a wheel may not gain more than maxPowerRisePerS * dt of |power| per call (a jump from 0 to
+     *  full power is the biggest current draw there is). Slowing down, stopping and reversing through 0 are unlimited. */
+    private void limitRise() {
+        long now = System.nanoTime();
+        double dt = Math.min((now - lastWheelNanos) / 1e9, 0.1);
+        lastWheelNanos = now;
+        if (maxPowerRisePerS <= 0.0) { rememberWheels(); return; }
+        double step = maxPowerRisePerS * dt;
+        frontLeftPower = rise(0, frontLeftPower, step);
+        frontRightPower = rise(1, frontRightPower, step);
+        backLeftPower = rise(2, backLeftPower, step);
+        backRightPower = rise(3, backRightPower, step);
+    }
+
+    private double rise(int i, double target, double step) {
+        double last = lastWheel[i];
+        double out = Math.abs(target) <= Math.abs(last) && target * last >= 0.0
+                ? target                                                       // slowing down (or same): allowed at once
+                : Range.clip(target, last - step, last + step);                 // speeding up / reversing: step toward it
+        lastWheel[i] = out;
+        return out;
+    }
+
+    private void rememberWheels() {
+        lastWheel[0] = frontLeftPower; lastWheel[1] = frontRightPower;
+        lastWheel[2] = backLeftPower; lastWheel[3] = backRightPower;
+    }
+
     public void stop() {
         resetManualHeadingHold();
+        java.util.Arrays.fill(lastWheel, 0.0);
         fwd = strafe = turn = 0.0;
         frontLeftPower = frontRightPower = backLeftPower = backRightPower = 0.0;
         appliedVoltageScale = 1.0;

@@ -92,8 +92,18 @@ public final class LimelightVision {
     private double targetDistanceIn = Double.NaN;
     private double targetTxDeg = Double.NaN;
 
+    /** Why there is no Limelight: switched off in AutoConfig, or not in the robot configuration. */
+    private static String offReason() {
+        return AutoConfig.LL_ENABLED ? NOT_CONFIGURED : "LIMELIGHT OFF (AutoConfig.LL_ENABLED = false)";
+    }
+
     /** Looks the Limelight up in the hardware map. If it is not configured, every reading is "NOT CONFIGURED". */
     public LimelightVision(HardwareMap hardwareMap) {
+        if (!AutoConfig.LL_ENABLED) {            // switched off: never touch the Limelight (no lookups, no network calls)
+            limelight = null;
+            latest = Reading.none(offReason());
+            return;
+        }
         try {
             limelight = hardwareMap.tryGet(Limelight3A.class, DEVICE_NAME);
             if (limelight == null) {
@@ -109,12 +119,12 @@ public final class LimelightVision {
                 limelight.pipelineSwitch((int) AutoConfig.LL_PIPELINE);
                 limelight.start();
             } else {
-                latest = Reading.none(NOT_CONFIGURED);
+                latest = Reading.none(offReason());
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "limelight unavailable: " + e);
             limelight = null;
-            latest = Reading.none(NOT_CONFIGURED);
+            latest = Reading.none(offReason());
         }
     }
 
@@ -192,7 +202,7 @@ public final class LimelightVision {
      * after a pipeline switch still come from the old one and are ignored). Never throws.
      */
     public Sighting look(int pipeline) {
-        if (limelight == null) return new Sighting(false, Double.NaN, Double.NaN, Double.NaN, NOT_CONFIGURED);
+        if (limelight == null) return new Sighting(false, Double.NaN, Double.NaN, Double.NaN, offReason());
         try {
             if (!limelight.isConnected()) return new Sighting(false, Double.NaN, Double.NaN, Double.NaN, "NOT CONNECTED");
             LLResult r = limelight.getLatestResult();
@@ -247,7 +257,7 @@ public final class LimelightVision {
 
     /** Raw facts about the latest Limelight result, for diagnostics (which pipeline really ran, valid flag, ...). */
     public String debugLine() {
-        if (limelight == null) return NOT_CONFIGURED;
+        if (limelight == null) return offReason();
         try {
             if (!limelight.isConnected()) return "NOT CONNECTED";
             LLResult r = limelight.getLatestResult();
@@ -286,7 +296,7 @@ public final class LimelightVision {
     }
 
     private Reading read() {
-        if (limelight == null) return Reading.none(NOT_CONFIGURED);
+        if (limelight == null) return Reading.none(offReason());
         try {
             if (!limelight.isConnected()) { clearTarget(); return Reading.none("LIMELIGHT NOT CONNECTED"); }
             LLResult r = limelight.getLatestResult();

@@ -25,7 +25,7 @@ public class MainAuto2 extends LinearOpMode {
     private static final double TURN_POWER = 1.0;       // TUNABLE: turn speed (was 0.5: doubled)
     private static final double LOOP_POWER = 1.0;       // TUNABLE: speed around the loop (was 0.5: doubled)
     /** Circle auto only: no wheel ever gets more than this power (stops the robot tipping back on hard stops). */
-    private static final double MAX_AUTO_SPEED = 0.5;
+    private static final double MAX_AUTO_SPEED = 1.0;
     private static final double START_FORWARD_IN = 24.0; // TUNABLE: straight-ahead move off the wall before the loop
     private static final double FIELD_LIMIT_IN = FieldMap.HALF - 9.0; // TUNABLE: stay this far inside walls
     private static final double WALL_IN = FieldMap.HALF;
@@ -34,6 +34,9 @@ public class MainAuto2 extends LinearOpMode {
     // ===== TUNABLE: behaviour =====
 
     private Drivetrain2 drivetrain;
+    /** Override to lock the alliance for this auto: 1 = red, -1 = blue, 0 (default) = choose at INIT with the d-pad. */
+    int lockAlliance() { return 0; }
+    boolean redAlliance = false;                          // the alliance picked at INIT (d-pad left = red, right = blue)
     private StatusLight light;
     private LimelightVision limelight;                 // AprilTag tilt + pose; "not configured" if no Limelight
     private CaptureLog capture;                       // started when the run begins; inert if off or unwritable
@@ -63,7 +66,7 @@ public class MainAuto2 extends LinearOpMode {
 
         // INIT start-pose selector: the robot must touch its own alliance wall (rule G304), so
         // only the position ALONG the wall is unknown. Driver picks it here; wall + heading follow.
-        boolean red = true;
+        boolean red = lockAlliance() >= 0;
         double startY = FieldStart.Y_IN;
         boolean up = false, down = false, left = false, right = false, lb = false, rb = false;
         boolean dirty = true;
@@ -71,8 +74,8 @@ public class MainAuto2 extends LinearOpMode {
             odometry.update();
             odometry.updateReset();
             drivetrain.stop();
-            if (gamepad1.dpad_left && !left) { red = true; dirty = true; }
-            if (gamepad1.dpad_right && !right) { red = false; dirty = true; }
+            if (lockAlliance() == 0 && gamepad1.dpad_left && !left) { red = true; dirty = true; }
+            if (lockAlliance() == 0 && gamepad1.dpad_right && !right) { red = false; dirty = true; }
             if (gamepad1.dpad_up && !up) { startY += 1; dirty = true; }
             if (gamepad1.dpad_down && !down) { startY -= 1; dirty = true; }
             if (gamepad1.right_bumper && !rb) { startY += 6; dirty = true; }
@@ -85,9 +88,11 @@ public class MainAuto2 extends LinearOpMode {
             if (dirty) { odometry.setFieldPose(startX, startY, startH); dirty = false; }
             telemetry.addData("Start pose", "%s  x %.0f  y %.0f  h %.0f", red ? "RED" : "BLUE",
                     startX, startY, startH);
-            telemetry.addLine("D-pad L/R = alliance, U/D = y +-1 in, bumpers = y +-6 in");
+            telemetry.addLine(lockAlliance() == 0 ? "D-pad L/R = alliance, U/D = y +-1 in, bumpers = y +-6 in"
+                    : "Alliance fixed for this auto. D-pad U/D = y +-1 in, bumpers = y +-6 in");
             telemetry.addData("Status", "INIT / KEEP STILL");
             telemetry.addData("Camera", cameraStatus);
+            redAlliance = red;
             limelight.setAlliance(red);
             LimelightVision.Reading ll = limelight.update(odometry.getHeadingDeg());
             PoseDisplay.setVision(ll);
@@ -110,7 +115,8 @@ public class MainAuto2 extends LinearOpMode {
 
         try {
             if (waitForOdometry()) runSequence();
-            else telemetry.addData("Status", "ODOMETRY NOT READY - AUTO ABORTED");
+            else abort("PINPOINT NOT READY after " + (int) AutoConfig.CALIBRATION_TIMEOUT_S + " s (status "
+                    + odometry.getStatus() + "): keep the robot still during INIT and check the 'pinpoint' config name");
             while (aborted && opModeIsActive()) {   // keep the reason on screen until STOP
                 drivetrain.stop();
                 telemetry.addData("ROUTINE ABORTED", abortReason);
@@ -360,6 +366,20 @@ public class MainAuto2 extends LinearOpMode {
     void drivePrecise(double power, double x, double y, double tolIn) {
         arriveTolOverride = tolIn;
         try { drive(power, x, y); } finally { arriveTolOverride = -1; }
+    }
+
+    /**
+     * Strafe sideways for `seconds` at `power`, then stop: positive = right, negative = left. A plain timed move (no
+     * distance control); the odometry is kept fresh meanwhile.
+     */
+    void strafeFor(double power, double seconds) {
+        double t0 = clock.seconds();
+        while (opModeIsActive() && !aborted && clock.seconds() - t0 < seconds) {
+            odometry.update();
+            drivetrain.drive(0.0, power, 0.0, voltageScale());
+            idle();
+        }
+        drivetrain.stop();
     }
 
     /** Wait `seconds` with the robot stopped while keeping the odometry fresh (a plain sleep makes it stale). */
