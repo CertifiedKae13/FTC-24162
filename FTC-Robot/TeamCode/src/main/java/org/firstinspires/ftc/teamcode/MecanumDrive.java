@@ -236,7 +236,7 @@ public final class MecanumDrive {
         rightBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
-        // Match Drivetrain2. Confirm each wheel with MecanumMotorDirectionDebugger.
+        // Match Drivetrain2. Confirm each wheel on the robot.
         configureMotorDirections(leftFront, rightFront, leftBack, rightBack);
 
         // TODO: make sure your config has an IMU with this name (can be BNO or BHI)

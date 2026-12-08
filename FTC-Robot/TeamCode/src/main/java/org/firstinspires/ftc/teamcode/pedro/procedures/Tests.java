@@ -71,7 +71,7 @@ public class Tests extends Procedure {
             followerFunction = (hardwareMap) -> new Follower(localizerFunction.apply(hardwareMap), drivetrainFunction.apply(hardwareMap), algorithmSupplier.get());
 
         Inputs inputs = inputs("Select", "Select");
-        Inputs.Field<Test> selectedTest = inputs.e("Test", Test.class).withDefault(Test.LINE);
+        Inputs.Field<Test> selectedTest = inputs.e("Test", Test.class).withDefault(algorithm ? Test.LINE : Test.DRIVING); // Line needs a Follower
         Inputs.Field<Double> distance = inputs.d("Distance").withDefault(48.0);
 
         awaitInputs(inputs);
@@ -449,7 +449,13 @@ class TestsDriving extends TuningOpMode<Boolean> {
         Drivetrain drivetrain = drivetrainFunction.apply(hardwareMap);
         waitForStart();
         while (opModeIsActive()) {
-            drivetrain.drive(new DrivePowers(-gamepad1.left_stick_y, -gamepad1.left_stick_x, -gamepad1.right_stick_x), true);
+            double forward = -gamepad1.left_stick_y, strafe = -gamepad1.left_stick_x, turn = -gamepad1.right_stick_x;
+            drivetrain.drive(new DrivePowers(forward, strafe, turn), true);
+            telemetry.addData("Controls", "gamepad1 (Start + A): left stick drive, right stick turn");
+            telemetry.addData("gamepad1 id", gamepad1.id); // -1 until the Driver Station sends a gamepad
+            telemetry.addData("Sticks", "forward %.2f, strafe %.2f, turn %.2f", forward, strafe, turn);
+            telemetry.addData("Drivetrain", drivetrain.debug());
+            telemetry.update();
         }
         return true;
     }

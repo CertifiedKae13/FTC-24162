@@ -74,7 +74,7 @@ public class Shooter {
         return flywheel == null ? Double.NaN : flywheel.getVelocity() * 60.0 / flywheel.getMotorType().getTicksPerRev();
     }
 
-    /** Within 3% of the commanded RPM (same tolerance as LaunchTester). */
+    /** Within 3% of the commanded RPM. */
     public boolean atSpeed() {
         return targetRpm > 0 && Math.abs(rpm() - targetRpm) <= 0.03 * targetRpm;
     }

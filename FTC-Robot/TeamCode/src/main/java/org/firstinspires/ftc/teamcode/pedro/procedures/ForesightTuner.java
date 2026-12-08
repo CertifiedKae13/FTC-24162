@@ -32,7 +32,7 @@ public class ForesightTuner extends Procedure {
     @Override
     public void run() throws InterruptedException {
         Inputs distanceInput = inputs("Distance", "The distance to drive in inches for the Max Achievable Forward and Strafe Identifiers");
-        Inputs.Field<Double> distance = distanceInput.d("Distance").withDefault(48.0);
+        Inputs.Field<Double> distance = distanceInput.d("Distance").withDefault(36.0);
         awaitInputs(distanceInput);
 
         double forwardVelocity = step(new ForwardVelocity(localizerFunction, drivetrainFunction, distance.get()));
@@ -164,6 +164,13 @@ public class ForesightTuner extends Procedure {
     }
 }
 
+/** Safety limits for the two max velocity tests. The distance is typed in on the tuner screen. */
+class VelocityLimits {
+    static double MAX_SECONDS = 1.5;
+    static double TRACKING_CHECK_SECONDS = 0.5;
+    static double TRACKING_CHECK_INCHES = 3.0;
+}
+
 class ForwardVelocity extends TuningOpMode<Double> {
     Function<HardwareMap, Localizer> localizerFunction;
     Function<HardwareMap, Drivetrain> drivetrainFunction;
@@ -199,11 +206,16 @@ class ForwardVelocity extends TuningOpMode<Double> {
         localizer.setPose(Pose.zero());
         localizer.update();
 
-        while (!end) {
+        ElapsedTime runTime = new ElapsedTime();
+        double traveled = 0;
+
+        while (!end && opModeIsActive()) {
             localizer.update();
-            if (Math.abs(localizer.pose().x()) > distance) {
+            traveled = Math.hypot(localizer.pose().x(), localizer.pose().y());
+            boolean notTracking = runTime.seconds() > VelocityLimits.TRACKING_CHECK_SECONDS
+                    && traveled < VelocityLimits.TRACKING_CHECK_INCHES;
+            if (traveled >= distance || runTime.seconds() >= VelocityLimits.MAX_SECONDS || notTracking) {
                 end = true;
-                drivetrain.stop();
             } else {
                 drivetrain.drive(power, true);
                 double currentVelocity = Math.abs(localizer.twist().toVector2D().x());
@@ -213,6 +225,11 @@ class ForwardVelocity extends TuningOpMode<Double> {
         }
 
         drivetrain.stop();
+        if (traveled < VelocityLimits.TRACKING_CHECK_INCHES) {
+            throw new RuntimeException("Pinpoint only measured " + traveled
+                    + " in of movement. Check the pinpoint config name, pod cables and pod type.");
+        }
+
         double average = 0;
         for (double velocity : velocities) {
                 average += velocity;
@@ -257,11 +274,16 @@ class StrafeVelocity extends TuningOpMode<Double> {
         localizer.setPose(Pose.zero());
         localizer.update();
 
-        while (!end) {
+        ElapsedTime runTime = new ElapsedTime();
+        double traveled = 0;
+
+        while (!end && opModeIsActive()) {
             localizer.update();
-            if (Math.abs(localizer.pose().y()) > distance) {
+            traveled = Math.hypot(localizer.pose().x(), localizer.pose().y());
+            boolean notTracking = runTime.seconds() > VelocityLimits.TRACKING_CHECK_SECONDS
+                    && traveled < VelocityLimits.TRACKING_CHECK_INCHES;
+            if (traveled >= distance || runTime.seconds() >= VelocityLimits.MAX_SECONDS || notTracking) {
                 end = true;
-                drivetrain.stop();
             } else {
                 drivetrain.drive(power, false);
                 double currentVelocity = Math.abs(localizer.twist().toVector2D().y());
@@ -271,6 +293,11 @@ class StrafeVelocity extends TuningOpMode<Double> {
         }
 
         drivetrain.stop();
+        if (traveled < VelocityLimits.TRACKING_CHECK_INCHES) {
+            throw new RuntimeException("Pinpoint only measured " + traveled
+                    + " in of movement. Check the pinpoint config name, pod cables and pod type.");
+        }
+
         double average = 0;
         for (double velocity : velocities) {
             average += velocity;

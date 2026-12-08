@@ -16,8 +16,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
  * PINEAPPLE TELEOP (driver on gamepad 1 only). Releasing the sticks briefly brakes the robot.
  * Manual translation holds heading when Pinpoint is ready and turn stick is neutral.
  * GAMEPAD 1 (driver): sticks drive. RT = shoot (raise, then lowers itself), LB = intake only on/off, RB (or LT) = full
- *   intake (intake + extension) on/off, double press LB / RB = intake only / full intake in reverse, X / A / B = servo2 + servo3 position 1 / 2 (middle) / 3, D-pad up / down =
- *   nudge servo2 + servo3, Back = stop, settle, reset/calibrate.
+ *   intake (intake + extension) on/off, double press LB / RB = intake only / full intake in reverse, X / A / B = servo0 + servo presets, D-pad up / down (hold) =
+ *   move servo2 + servo3, Back = stop, settle, reset/calibrate.
  *   The launch motors run on encoder-regulated VELOCITY (RUN_USING_ENCODER + setVelocity), not on power.
  * Keep the robot stationary during INIT and calibration.
  */
@@ -38,7 +38,7 @@ public class MainTeleOP2 extends OpMode {
     private static final String LAUNCH1_NAME = "launch1";
     private static final String LAUNCH2_NAME = "launch2";
     // Servos (normalized 0..1) stay where they are until a
-    // button is pressed. Same values and names as ServoTest.
+    // button is pressed.
     private static final String SERVO0_NAME = "servo0";
     private static final String SERVO_NAME = "servo";
     private static final String SERVO2_NAME = "servo2";
@@ -48,12 +48,15 @@ public class MainTeleOP2 extends OpMode {
     private static final double TRIGGER_PRESSED = 0.5;   // a trigger counts as pressed past this
     // Low-battery robustness: a servo told to move ONCE can miss it if the servo rail sags at that moment (the move starts
     // while the drive / launch motors are pulling current), and nothing ever asks again. So the target is re-sent every loop.
-    // servo2 + servo3 move together, servo3 always SERVO3_BELOW below servo2: X / A / B = positions 1 / 2 / 3.
-    private static final double POSITION_1_SERVO2 = 0.8,  POSITION_1_SERVO3 = 0.7;    // X: full covering
-    private static final double POSITION_2_SERVO2 = 0.5,  POSITION_2_SERVO3 = 0.4;    // A: middle
-    private static final double POSITION_3_SERVO2 = 0.15, POSITION_3_SERVO3 = 0.05;   // B
+    // X / A / B = servo0 + servo presets (their original values).
+    private static final double PRESET_X_SERVO0 = 0.0,  PRESET_X_SERVO = 1.0;
+    private static final double PRESET_A_SERVO0 = 0.17, PRESET_A_SERVO = 0.88;
+    private static final double PRESET_B_SERVO0 = 0.36, PRESET_B_SERVO = 0.6;
+    // servo2 + servo3 move together on D-pad up / down, servo3 always SERVO3_BELOW below servo2. The first D-pad press
+    // starts from this position, because until then the code does not know where they are.
+    private static final double DPAD_START_SERVO2 = 0.5;
     private static final double SERVO3_BELOW = 0.1;
-    private static final double SERVO_NUDGE = 0.01;      // one D-pad up / down press
+    private static final double SERVO_RATE_PER_S = 0.7;  // speed while D-pad up / down is held (full range in about 3 s)
     private static final double DOUBLE_PRESS_S = 0.5;    // two presses of the same bumper this close together = double press
     private static final double INTAKE_POWER = 1.0;      // flip the sign if it spins the wrong way
     // Target = this multiple of the motor's free (no-load) speed. Above 1.0 on purpose: the target is then never reached, so
@@ -85,12 +88,13 @@ public class MainTeleOP2 extends OpMode {
     private Drivetrain2 drivetrain;
     private DcMotor intake, launch1, launch2, extension;
     private Servo servo0, servo, servo2, servo3;
-    private double servo2Target = Double.NaN, servo3Target = Double.NaN;
+    private double servo0Target = Double.NaN, servoTarget = Double.NaN, servo2Target = Double.NaN, servo3Target = Double.NaN;
     private int intakeState;   // 0 off, 1 full intake, 2 intake only; negative = the same one in reverse
     private final DoublePress lbPresses = new DoublePress(), rbPresses = new DoublePress();
     private boolean lbDouble, rbDouble;        // true only in the loop pass where a double press is completed
     private int lbDoubleCount, rbDoubleCount;
-    private boolean prevNudgeUp, prevNudgeDown, prevPos1, prevPos2, prevPos3;
+    private double lastServoTime;
+    private boolean prevPos1, prevPos2, prevPos3;
     private Odometry2 odometry;
     private VoltageSensor voltageSensor;
     private double batteryVoltage = Double.NaN;
@@ -236,7 +240,7 @@ public class MainTeleOP2 extends OpMode {
     }
 
     /**
-     * Intake in toggles on A or X. Shooting (ported from the Blocks LaunchPowerTest): press RT = shoot / raise (negative
+     * Intake in toggles on A or X. Shooting: press RT = shoot / raise (negative
      * velocity on both launch motors), press RB = lower (positive velocity), always at the motors' maximum regulated velocity. One press starts
      * the move and it keeps going by itself until the arm reaches its limit, stalls, or SHOT_MAX_RUN_S passes; pressing
      * the same button again cancels it. Every loop.
@@ -326,22 +330,22 @@ public class MainTeleOP2 extends OpMode {
         return m instanceof DcMotorEx ? ((DcMotorEx) m).getCurrent(CurrentUnit.AMPS) : 0.0;
     }
 
-    /** X / A / B = servo2 + servo3 positions, D-pad up / down = nudge them. Runs every loop. */
+    /** X / A / B = servo0 + servo presets, hold D-pad up / down = move servo2 + servo3. Runs every loop. */
     private void updateServoPresets() {
-        // X / A / B: one press sends servo2 and servo3 to position 1 / 2 / 3 together.
+        // X / A / B: one press sends servo0 and servo to their preset together.
         boolean p1 = currentGamepad.x, p2 = currentGamepad.a, p3 = currentGamepad.b;
-        if (p1 && !prevPos1) { servo2Target = POSITION_1_SERVO2; servo3Target = POSITION_1_SERVO3; }
-        if (p2 && !prevPos2) { servo2Target = POSITION_2_SERVO2; servo3Target = POSITION_2_SERVO3; }
-        if (p3 && !prevPos3) { servo2Target = POSITION_3_SERVO2; servo3Target = POSITION_3_SERVO3; }
+        if (p1 && !prevPos1) { servo0Target = PRESET_X_SERVO0; servoTarget = PRESET_X_SERVO; }
+        if (p2 && !prevPos2) { servo0Target = PRESET_A_SERVO0; servoTarget = PRESET_A_SERVO; }
+        if (p3 && !prevPos3) { servo0Target = PRESET_B_SERVO0; servoTarget = PRESET_B_SERVO; }
         prevPos1 = p1; prevPos2 = p2; prevPos3 = p3;
-        // D-pad up / down: nudge the pair. Nothing happens until a position has been chosen (before that the code does
-        // not know where the servos are). Clamped so that both stay within 0..1.
-        boolean up = currentGamepad.dpad_up, down = currentGamepad.dpad_down;
-        double nudge = up && !prevNudgeUp ? SERVO_NUDGE : down && !prevNudgeDown ? -SERVO_NUDGE : 0.0;
-        prevNudgeUp = up; prevNudgeDown = down;
-        if (nudge != 0.0 && !Double.isNaN(servo2Target)) {
-            servo2Target = Range.clip(Math.round((servo2Target + nudge) * 100) / 100.0, SERVO3_BELOW, 1.0);
-            servo3Target = Math.round((servo2Target - SERVO3_BELOW) * 100) / 100.0;
+        // D-pad up / down HELD: move servo2 + servo3 continuously at SERVO_RATE_PER_S, stop on release. Both stay within 0..1.
+        double servoNow = clock.seconds(), servoDt = Math.min(servoNow - lastServoTime, 0.05);
+        lastServoTime = servoNow;
+        int direction = currentGamepad.dpad_up ? 1 : currentGamepad.dpad_down ? -1 : 0;
+        if (direction != 0) {
+            if (Double.isNaN(servo2Target)) servo2Target = DPAD_START_SERVO2;
+            servo2Target = Range.clip(servo2Target + direction * SERVO_RATE_PER_S * servoDt, SERVO3_BELOW, 1.0);
+            servo3Target = servo2Target - SERVO3_BELOW;
         }
         holdServos();
     }
@@ -352,6 +356,8 @@ public class MainTeleOP2 extends OpMode {
 
     /** Keep telling each servo where to be, every loop (repeating the same position is harmless and survives a brown-out). */
     private void holdServos() {
+        if (servo0 != null && !Double.isNaN(servo0Target)) servo0.setPosition(servo0Target);
+        if (servo != null && !Double.isNaN(servoTarget)) servo.setPosition(servoTarget);
         if (servo2 != null && !Double.isNaN(servo2Target)) servo2.setPosition(servo2Target);
         if (servo3 != null && !Double.isNaN(servo3Target)) servo3.setPosition(servo3Target);
     }

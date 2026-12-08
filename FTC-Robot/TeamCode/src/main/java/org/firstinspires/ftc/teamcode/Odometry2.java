@@ -18,8 +18,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 * D-pad target increments are along the FIELD axes (up/down = Y, right/left = X), never rotated by heading.
 * Idle target follows the pose; a driver-set target is HELD until reached, finished, cancelled or synced.
 * Calls to update() are owned by the OpMode; other methods never poll Pinpoint.
-* Drivetrain.drive(): +forward, +strafe RIGHT, +turn CW (verify on your robot).
-* Motor power normalization and BRAKE zero-power behavior belong in Drivetrain.
+* Drivetrain2.drive(): +forward, +strafe RIGHT, +turn CW (verify on your robot).
+* Motor power normalization and BRAKE zero-power behavior belong in Drivetrain2.
 */
 public class Odometry2 {
    // UNVERIFIED hardware settings retained from the supplied code.

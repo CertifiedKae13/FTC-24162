@@ -306,7 +306,7 @@ public class MainAuto2 extends LinearOpMode {
      * Absolute x/y from a flower sighting (FlowerFix), no AprilTags. The robot must be STOPPED (pose taken now must
      * match the frames). Picks which flower it is from the odometry estimate, solves the pose, and only blends it in
      * if it agrees with odometry within LL_FIX_MAX_JUMP_IN (one bad sighting can't teleport the robot).
-     * With LL_FIX_APPLY = 0 (default until Flower Range Cal is done) it only reports what it WOULD do.
+     * With LL_FIX_APPLY = 0 (default until LL_FLOWER_RANGE_K is measured) it only reports what it WOULD do.
      */
     String flowerFix(LimelightVision.Sighting seen, double[][] flowers) {
         if (!seen.seen) return "no sighting";
