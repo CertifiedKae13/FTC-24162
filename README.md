@@ -2,5 +2,3 @@
 # - Kaeden
 # - Rishaan
 # - Lucas
-# - Aly
-# - Ritu
