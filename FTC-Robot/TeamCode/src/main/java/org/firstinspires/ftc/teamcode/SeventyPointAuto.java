@@ -64,7 +64,13 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      *  degrees less, the left side still gets in to the others. */
     static final double CORNER_FACING_DEG = 260.0;
     static final double FLOWER_PRESS_IN = 0.5;
-    static final double CORNER_PUSH_S = 1.4;          // then push on into the pollen this long, whatever the odometry says
+    // Two bites. Pressed against the wall the pollen are pinned and the rollers can't lift them; they only climbed once the
+    // robot eased off (first PR 4 run). So: push, ease back slowly while squaring up, push again, ease out slowly.
+    static final double CORNER_PUSH_S = 0.5;          // first push, whatever the odometry says
+    static final double CORNER_PUSH_2_S = 0.9;        // second push, including the ~0.4 s to get back in
+    static final double CORNER_SQUARE_GAP_IN = 1.0;   // gap to the side wall for the second push, square to the wall
+    static final double CORNER_BACK_IN = 6.0;         // aim of the ease back after each push; it goes on ~1.5 in before that
+    static final double CORNER_LEAVE_IPS = 12.0;      // and how fast: quicker than this can pull the pollen out of the rollers
     static final double CORNER_PUSH_POWER = 0.3;      // forward power of that push
     static final double CORNER_SIDE_POWER = 0.15;     // and toward the side wall, to reach the pollen nearest the corner
     /** The intake keeps spinning this long into the drive to the shot (at the latest until the shot). On the first PR 3 run it
@@ -120,7 +126,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     private static final double SHOOT_Y = WALL - LIP_FROM_WALL_IN + SHOOT_GAP_IN + FRONT_IN;
 
     // Poses for this alliance, filled in at INIT by p()
-    private Pose start, near, far, aboveCorner, corner, sideFlower, farFlower, park;
+    private Pose start, near, far, aboveCorner, corner, backedOff, sideFlower, farFlower, park;
 
     /** True for blue: every pose is rotated 180 degrees about the field centre. */
     abstract boolean isBlue();
@@ -218,6 +224,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         double x = -WALL + FRONT_IN * forwardX + HALF_WIDTH_IN * forwardY + CORNER_SIDE_GAP_IN;
         corner = p(x, -WALL + FRONT_IN * forwardY + HALF_WIDTH_IN * forwardX - CORNER_PRESS_IN, heading);
         aboveCorner = p(x + 1, -51, heading);
+        backedOff = p(-WALL + HALF_WIDTH_IN + CORNER_SQUARE_GAP_IN, -WALL + FRONT_IN + CORNER_BACK_IN, SOUTH);
     }
 
     /**
@@ -294,7 +301,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         Pose shotFrom = follower.pose();
         step = cornerFirst ? "corner pickup" : "side flower pickup";
         if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? 0.0 : flowerSeconds())) return;
-        if (cornerFirst) pushIntoCorner();
+        if (cornerFirst && !pickUpCorner()) return;
         step = "far cell";
         if (!go(cornerFirst ? cornerToFar(follower.pose()) : sideFlowerToFar(), To.SHOOT)) return;
         shoot();
@@ -329,10 +336,11 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return path(line(from, facing).heading(sweep(NORTH, WEST, 0.1, 0.8)), slowly(line(facing, sideFlower).constant(h(WEST))));
     }
 
-    /** Back up our side of the field. The robot already faces (nearly) the right way for the far shot. */
+    /** Back up our side of the field. The robot already faces the right way for the far shot. */
     private Path cornerToFar(Pose from) {
         Pose lane = p(LANE_X, -8, SOUTH);
-        return path(curve(from, p(-59, -42, SOUTH), p(LANE_X, -34, SOUTH), lane).heading(sweep(cornerHeading, SOUTH, 0.1, 0.6)), laneToFar(lane));
+        return path(at(CORNER_LEAVE_IPS, line(from, backedOff).constant(h(SOUTH))),
+                curve(backedOff, p(-59, -42, SOUTH), p(LANE_X, -34, SOUTH), lane).constant(h(SOUTH)), laneToFar(lane));
     }
 
     private Path sideFlowerToFar() {
@@ -373,7 +381,11 @@ public abstract class SeventyPointAuto extends LinearOpMode {
 
     private Path farToPark() { return line(far, park).constant(h(SOUTH)); }
 
-    private static Path slowly(Path path) { return path.with(Constants.foresightConfig.maxVelocityConstraint.at(WALL_SPEED_IPS)); }
+    private static Path slowly(Path path) { return at(WALL_SPEED_IPS, path); }
+
+    private static Path at(double inchesPerSecond, Path path) {
+        return path.with(Constants.foresightConfig.maxVelocityConstraint.at(inchesPerSecond));
+    }
 
     /** A red pose, turned 180 degrees about the field centre for blue. */
     private Pose p(double x, double y, double heading) {
@@ -414,13 +426,20 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return opModeIsActive();
     }
 
+    private boolean pickUpCorner() {
+        pushIntoCorner(CORNER_PUSH_S, CORNER_SIDE_POWER);
+        if (!go(at(CORNER_LEAVE_IPS, line(follower.pose(), backedOff).heading(sweep(cornerHeading, SOUTH, 0.0, 0.8))), To.PICK_UP)) return false;
+        pushIntoCorner(CORNER_PUSH_2_S, 0.0);     // already lined up beside the side wall
+        return opModeIsActive();
+    }
+
     /**
      * On the first robot run the robot stopped about one pollen short of the wall, with the rollers just touching. So the last
      * bit is a push by power, not by position. The corner is on the robot's right.
      */
-    private void pushIntoCorner() {
-        double until = clock.seconds() + CORNER_PUSH_S;
-        follower.manual(matched(CORNER_PUSH_POWER), -matched(CORNER_SIDE_POWER), 0.0);
+    private void pushIntoCorner(double seconds, double sidePower) {
+        double until = clock.seconds() + seconds;
+        follower.manual(matched(CORNER_PUSH_POWER), -matched(sidePower), 0.0);
         while (opModeIsActive() && clock.seconds() < until) tick();
     }
 
@@ -454,7 +473,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         boolean toShoot = to == To.SHOOT;
         Pose end = path.endPose();
         double t0 = clock.seconds(), endedAt = -1, movedAt = t0;
-        follower.follow(path.with(Constants.foresightConfig.maxVelocityConstraint.at(DRIVE_SPEED_IPS)));
+        follower.follow(at(DRIVE_SPEED_IPS, path));
         while (opModeIsActive()) {
             tick();
             double now = clock.seconds();
