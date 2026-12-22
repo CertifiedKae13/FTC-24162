@@ -1,0 +1,412 @@
+package org.firstinspires.ftc.teamcode;
+
+import static com.pedropathing.api.Paths.curve;
+import static com.pedropathing.api.Paths.line;
+import static com.pedropathing.api.Paths.path;
+
+import com.pedropathing.follower.Follower;
+import com.pedropathing.math.Pose;
+import com.pedropathing.paths.Path;
+import com.pedropathing.paths.interpolator.Interpolator;
+import com.qualcomm.hardware.lynx.LynxModule;
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.ServoImplEx;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.Range;
+
+import org.firstinspires.ftc.teamcode.pedro.Constants;
+
+/**
+ * Kaeden's first tip, then a second tip (and a third with a partner), then park. Run it as SeventyPointRedAuto / SeventyPointBlueAuto.
+ *
+ * PLACE THE ROBOT the same way as for ShootIntakeShootRedAuto / BlueAuto: hopper end touching the wall, intake facing our hive,
+ * centred on it. The paths assume that spot, so put it in the same place every time.
+ *
+ *  1. The first tip is ShootThenForwardAuto's own sequence with its own numbers (servo4, wait, forward, wait, shoot, lower).
+ *     Tune it there; this auto follows. Its strafe is left out, because the drive to the corner replaces it.
+ *  2. Pick up 4 (corner, or the side-wall flower) and shoot them into the far cell.
+ *  3. Pick up 4 from the far flower, then
+ *       SOLO mode:    shoot them into the far cell too: 8 pollen        -> tip 2 (48 points with leave and park)
+ *       PARTNER mode: shoot them into the near cell                     -> tip 3 (68 points)
+ *  4. Park in the loading zone. It parks early if the clock says there is no time for the next step.
+ *
+ * PARTNER mode only works if the partner puts 4 in the far cell after tip 1 (makes tip 2) and 4 in the near cell after tip 2.
+ *
+ * INIT, gamepad 1: D-pad down = SOLO, up = PARTNER, left = corner first, right = side-wall flower first.
+ *
+ * Coordinates are for RED: inches from the field centre, +X toward blue, +Y away from the audience, heading 0 = +X, CCW.
+ * Blue is the same path rotated 180 degrees. The robot's position is the point midway between its four wheels.
+ */
+public abstract class SeventyPointAuto extends LinearOpMode {
+    // ===== TUNE THESE AT THE FIELD =====
+    /** Shooting distance: intake front to the floor point under the raised cell's lower lip (Rishaan's tape: 23 5/8). */
+    static final double SHOOT_GAP_IN = 23.625;
+    static final double CORNER_X = -62.6;             // sideways position in the corner; -63.2 has the robot's side on the wall
+    static final double CORNER_PRESS_IN = 0.5;        // how far past "touching" to aim, so the intake really reaches the wall
+    static final double FLOWER_PRESS_IN = 0.5;
+    static final double WALL_SPEED_IPS = 15.0;         // slow for the last bit into the wall or a flower
+    static final double CORNER_INTAKE_S = 0.8;        // intake time once in the corner
+    static final double FLOWER_INTAKE_S = 1.2;        // intake time once against a flower
+
+    // ===== Robot, from the 3D model of the robot video (about 2% off) =====
+    static final double FRONT_IN = 10.4;              // wheel midpoint to intake front
+    static final double BACK_IN = 7.3;                // wheel midpoint to hopper end
+
+    // ===== Field =====
+    static final double WALL = 72.0;
+    static final double HIVE_X = -12.75;
+    static final double LIP_FROM_WALL_IN = 53.5;      // wall to the raised cell's lower lip, from Rishaan's photo (+-1)
+    static final double FLOWER_FACE_IN = 64.4;        // field centre to a flower's front face
+    static final double FLOWER_ALONG_IN = 23.4;       // flower's offset along its wall
+    static final double LANE_X = -40.0;               // the clear lane between the hive frame and the side wall
+
+    // ===== Mechanisms =====
+    static final double SHOT_POWER = ShootThenForwardAuto.SHOT_POWER, SHOT_SECONDS = ShootThenForwardAuto.SHOT_SECONDS;
+    static final double LOWER_POWER = ShootThenForwardAuto.LOWER_POWER, LOWER_SECONDS = ShootThenForwardAuto.LOWER_SECONDS;
+    static final double INTAKE_POWER = 1.0;
+    static final double ARM_UP_SERVO0 = 0.0, ARM_UP_SERVO = 1.0;            // MainTeleOP2 preset X
+    static final double ARM_FLOWER_SERVO0 = 0.26, ARM_FLOWER_SERVO = 0.70;  // MainTeleOP2 preset B
+
+    // ===== Clock =====
+    static final double AUTO_S = 30.0;
+    static final double SPARE_S = 0.7;                // aim to be finished this long before the end
+    static final double PARK_FROM_FAR_S = 2.6;        // far shooting spot -> loading zone
+    static final double ROUND_TO_NEAR_S = 9.2;        // far cell -> far flower -> near cell, shot fired
+    static final double ROUND_TO_FAR_S = 6.8;         // far cell -> far flower -> far cell, shot fired
+
+    // ===== Arrival =====
+    static final double ARRIVE_IN = 1.0, ARRIVE_DEG = 2.0, ARRIVE_IPS = 3.0;
+    static final double SETTLE_MAX_S = 0.6;           // after the path ends, wait at most this long to be exactly on the spot
+    static final double LOST_IN = 6.0;                // further off than this after a move = something is wrong, stop
+    static final double MOVE_MAX_S = 6.0;
+
+    private static final double NORTH = Math.toRadians(90), WEST = Math.toRadians(180), SOUTH = Math.toRadians(270);
+
+    private static final double SHOOT_Y = WALL - LIP_FROM_WALL_IN + SHOOT_GAP_IN + FRONT_IN;
+
+    // Poses for this alliance, filled in at INIT by p()
+    private Pose start, near, far, corner, sideFlower, farFlower, park;
+
+    /** True for blue: every pose is rotated 180 degrees about the field centre. */
+    abstract boolean isBlue();
+
+    private Follower follower;
+    private Drivetrain2 timedDrive;               // only for the first tip; Pedro drives everything after it
+    private VoltageSensor voltageSensor;
+    private Launcher launcher;
+    private DcMotor intake, extension;
+    private Servo servo0, servo;
+    private boolean intakeOn;
+    private boolean partner = false, cornerFirst = true;
+    private final ElapsedTime clock = new ElapsedTime();
+    private String step = "INIT", problem = "", firstShot = "";
+
+    @Override
+    public void runOpMode() {
+        for (LynxModule hub : hardwareMap.getAll(LynxModule.class)) hub.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
+        launcher = new Launcher(hardwareMap);
+        intake = motor("intake");
+        extension = motor("extension");
+        if (extension != null) extension.setDirection(DcMotor.Direction.REVERSE);   // mounted the opposite way, as in TeleOp
+        servo0 = hardwareMap.tryGet(Servo.class, "servo0");
+        servo = hardwareMap.tryGet(Servo.class, "servo");
+        if (hardwareMap.voltageSensor.iterator().hasNext()) voltageSensor = hardwareMap.voltageSensor.iterator().next();
+
+        start = p(HIVE_X, -WALL + BACK_IN, NORTH);
+        near = p(HIVE_X, -SHOOT_Y, NORTH);
+        far = p(HIVE_X, SHOOT_Y, SOUTH);
+        corner = p(CORNER_X, -WALL + FRONT_IN - CORNER_PRESS_IN, SOUTH);
+        sideFlower = p(-FLOWER_FACE_IN + FRONT_IN - FLOWER_PRESS_IN, -FLOWER_ALONG_IN, WEST);
+        farFlower = p(-FLOWER_ALONG_IN, FLOWER_FACE_IN - FRONT_IN + FLOWER_PRESS_IN, NORTH);
+        park = p(-56.0, 35.5, NORTH);
+
+        telemetry.addLine("Calibrating: KEEP THE ROBOT STILL");
+        telemetry.update();
+        follower = Constants.create(hardwareMap);
+        timedDrive = new Drivetrain2(hardwareMap);   // after Pedro, so the first tip brakes exactly as in ShootThenForwardAuto
+        follower.setPose(start);
+
+        while (!isStarted() && !isStopRequested()) {
+            if (gamepad1.dpad_up) partner = true;
+            if (gamepad1.dpad_down) partner = false;
+            if (gamepad1.dpad_left) cornerFirst = true;
+            if (gamepad1.dpad_right) cornerFirst = false;
+            timedDrive.stop();
+            follower.localizer.update();
+            telemetry.addData("Alliance", isBlue() ? "BLUE (start on the far wall)" : "RED (start on the audience wall)");
+            telemetry.addData("Mode (D-pad up/down)", partner ? "PARTNER: 3 tips" : "SOLO: 2 tips");
+            telemetry.addData("First pickup (D-pad left/right)", cornerFirst ? "CORNER" : "SIDE FLOWER");
+            telemetry.addData("Pose", follower.pose());
+            telemetry.update();
+        }
+        if (isStopRequested()) return;
+
+        clock.reset();
+        follower.setPose(start);                  // discard any drift from INIT
+        try {
+            firstTip();
+            if (opModeIsActive()) runRoutine();
+            while (opModeIsActive()) tick();      // hold the parked position; keeps telemetry on screen
+        } finally {
+            follower.stop();
+            follower.drivetrain.stop();
+            launcher.stop();
+            setIntake(false);
+            applyIntake();
+        }
+    }
+
+    /** ShootThenForwardAuto's sequence up to and including lowering the arm, step for step and with its constants. */
+    private void firstTip() {
+        step = "tip 1";
+        Servo servo4 = hardwareMap.tryGet(Servo.class, "servo4");
+        if (servo4 != null) {
+            if (servo4 instanceof ServoImplEx) ((ServoImplEx) servo4).setPwmEnable();
+            servo4.setPosition(ShootThenForwardAuto.SERVO4_START_POSITION
+                    + ShootThenForwardAuto.SERVO4_MOVE_DEG / ShootThenForwardAuto.SERVO4_RANGE_DEG);
+        }
+        timed(0.0, ShootThenForwardAuto.SERVO4_DELAY_SECONDS);
+        timed(ShootThenForwardAuto.FORWARD_POWER, ShootThenForwardAuto.FORWARD_SECONDS);
+        timed(0.0, ShootThenForwardAuto.SHOOT_DELAY_SECONDS);
+        if (!opModeIsActive()) return;
+        Pose at = follower.pose();
+        firstShot = String.format("%.1f in", Math.abs(at.y()) - FRONT_IN - (WALL - LIP_FROM_WALL_IN));
+        launcher.fire(SHOT_POWER, SHOT_SECONDS);
+        waitForLauncher();
+        launcher.lower(LOWER_POWER, LOWER_SECONDS);
+        waitForLauncher();
+
+        // Hand the motors to Pedro, which was tuned with them coasting at zero power.
+        for (String name : new String[]{"frontLeft", "frontRight", "backLeft", "backRight"})
+            hardwareMap.get(DcMotor.class, name).setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+    }
+
+    /** Drive straight at `power` for `seconds` (0 = stand still), then stop. Pedro only watches the position. */
+    private void timed(double power, double seconds) {
+        double t0 = clock.seconds();
+        while (opModeIsActive() && clock.seconds() - t0 < seconds) {
+            if (power == 0.0) timedDrive.stop();
+            else timedDrive.drive(power, 0.0, 0.0, voltageScale());
+            follower.localizer.update();
+            idle();
+        }
+        timedDrive.stop();
+    }
+
+    private void waitForLauncher() {
+        while (opModeIsActive() && launcher.isRunning()) {
+            launcher.update();
+            timed(0.0, 0.02);
+        }
+        launcher.stop();
+    }
+
+    /** Battery compensation, same as ShootThenForwardAuto. */
+    private double voltageScale() {
+        try {
+            double v = voltageSensor == null ? Double.NaN : voltageSensor.getVoltage();
+            if (Double.isNaN(v) || v < 8.0 || v > 16.8) return 1.0;
+            return Range.clip(AutoConfig.NOMINAL_VOLTAGE / v, AutoConfig.MIN_VOLTAGE_SCALE, AutoConfig.MAX_VOLTAGE_SCALE);
+        } catch (RuntimeException ex) {
+            return 1.0;
+        }
+    }
+
+    private void runRoutine() {
+        // Start from where the timed move really left the robot.
+        Pose shotFrom = follower.pose();
+        step = cornerFirst ? "corner pickup" : "side flower pickup";
+        if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? CORNER_INTAKE_S : FLOWER_INTAKE_S)) return;
+        step = "far cell";
+        if (!go(cornerFirst ? cornerToFar() : sideFlowerToFar(), true)) return;
+        shoot();
+
+        if (timeLeft() < (partner ? ROUND_TO_NEAR_S : ROUND_TO_FAR_S + PARK_FROM_FAR_S)) {
+            park(false);
+            return;
+        }
+        step = "far flower pickup";
+        if (!pickUp(toFarFlower(), true, FLOWER_INTAKE_S)) return;
+        step = partner ? "tip 3" : "tip 2";
+        // A tip is worth 20 and parking 5, so this shot is taken even if it leaves no time to park.
+        if (!go(partner ? farFlowerToNear() : farFlowerToFar(), true)) return;
+        shoot();
+        park(partner);
+    }
+
+    // ===== Paths. Coordinates are red; p() turns them for blue =====
+
+    /** Turn left through west on the way, so the intake never swings toward the hive or across the centre line. */
+    private Path toCorner(Pose from) {
+        Pose above = p(CORNER_X, -49, SOUTH);
+        return path(line(from, above).heading(sweep(NORTH, SOUTH, 0.1, 0.75)), slowly(line(above, corner).constant(h(SOUTH))));
+    }
+
+    private Path toSideFlower(Pose from) {
+        Pose facing = p(-44, -FLOWER_ALONG_IN, WEST);
+        return path(line(from, facing).heading(sweep(NORTH, WEST, 0.1, 0.8)), slowly(line(facing, sideFlower).constant(h(WEST))));
+    }
+
+    /** Back up our side of the field. The robot already faces the right way for the far shot, so it never turns. */
+    private Path cornerToFar() {
+        Pose lane = p(LANE_X, -8, SOUTH);
+        return path(curve(corner, p(CORNER_X, -42, SOUTH), p(LANE_X, -34, SOUTH), lane).constant(h(SOUTH)), laneToFar(lane));
+    }
+
+    private Path sideFlowerToFar() {
+        Pose lane = p(LANE_X, -8, SOUTH);
+        return path(curve(sideFlower, p(-44, -FLOWER_ALONG_IN, WEST), p(LANE_X, -20, WEST), lane).heading(sweep(WEST, SOUTH, 0.2, 0.9)),
+                laneToFar(lane));
+    }
+
+    private Path laneToFar(Pose lane) {
+        Pose laneOut = p(LANE_X, 24, SOUTH);
+        return path(line(lane, laneOut).constant(h(SOUTH)), curve(laneOut, p(LANE_X, SHOOT_Y, SOUTH), far).constant(h(SOUTH)));
+    }
+
+    /** Back away from the hive while turning right through west, then straight into the flower. */
+    private Path toFarFlower() {
+        Pose facing = p(-FLOWER_ALONG_IN, 45, NORTH);
+        return path(line(far, facing).heading(sweep(SOUTH, NORTH, 0.0, 0.9)), slowly(line(facing, farFlower).constant(h(NORTH))));
+    }
+
+    private Path farFlowerToFar() {
+        Pose clear = p(-20, 45, WEST);
+        return path(line(farFlower, clear).heading(sweep(NORTH, WEST, 0.3, 1.0)), line(clear, far).heading(sweep(WEST, SOUTH, 0.0, 0.8)));
+    }
+
+    private Path farFlowerToNear() {
+        Pose laneIn = p(LANE_X, 20, NORTH), laneOut = p(LANE_X, -24, NORTH);
+        return path(
+                curve(farFlower, p(-FLOWER_ALONG_IN, 42, NORTH), p(LANE_X, 44, NORTH), laneIn).constant(h(NORTH)),
+                line(laneIn, laneOut).constant(h(NORTH)),
+                curve(laneOut, p(LANE_X, -SHOOT_Y, NORTH), near).constant(h(NORTH)));
+    }
+
+    private Path nearToPark() {
+        Pose laneIn = p(LANE_X, -26, NORTH), laneOut = p(LANE_X, 8, NORTH);
+        return path(curve(near, p(LANE_X, -SHOOT_Y, NORTH), laneIn).constant(h(NORTH)), line(laneIn, laneOut).constant(h(NORTH)),
+                line(laneOut, park).constant(h(NORTH)));
+    }
+
+    private Path farToPark() { return line(far, park).constant(h(SOUTH)); }
+
+    private static Path slowly(Path path) { return path.with(Constants.foresightConfig.maxVelocityConstraint.at(WALL_SPEED_IPS)); }
+
+    /** A red pose, turned 180 degrees about the field centre for blue. */
+    private Pose p(double x, double y, double heading) {
+        return isBlue() ? new Pose(-x, -y, h(heading)) : new Pose(x, y, heading);
+    }
+
+    private double h(double redHeading) { return isBlue() ? redHeading + Math.PI : redHeading; }
+
+    /** Heading goes from a to b (plain difference, so the sign picks the turn direction) between two points of the path. */
+    private Interpolator sweep(double redA, double redB, double fromT, double toT) {
+        double a = h(redA), b = h(redB);
+        return (curve, t) -> a + (b - a) * Math.max(0, Math.min(1, (t - fromT) / (toT - fromT)));
+    }
+
+    // ===== Steps =====
+
+    private void park(boolean fromNear) {
+        step = "park";
+        setIntake(false);
+        flowerArm(false);
+        go(fromNear ? nearToPark() : farToPark(), false);
+        step = "done";
+    }
+
+    private double timeLeft() { return AUTO_S - SPARE_S - clock.seconds(); }
+
+    private boolean pickUp(Path p, boolean flower, double seconds) {
+        setIntake(true);
+        flowerArm(flower);
+        if (!go(p, false)) return false;
+        double until = clock.seconds() + seconds;
+        while (opModeIsActive() && (clock.seconds() < until || launcher.isRunning())) tick();
+        return opModeIsActive();
+    }
+
+    /** Fire, then lower the arm while the next move is already running. */
+    private void shoot() {
+        while (opModeIsActive() && launcher.isRunning()) tick();   // still lowering from the last shot
+        setIntake(false);
+        flowerArm(false);
+        launcher.fire(SHOT_POWER, SHOT_SECONDS);
+        while (opModeIsActive() && launcher.isRunning()) tick();
+        launcher.lower(LOWER_POWER, LOWER_SECONDS);
+    }
+
+    /**
+     * Follow a path and settle on its end. False = stop the routine: STOP was pressed, the odometry
+     * failed, or the robot ended up far from where it should be.
+     */
+    private boolean go(Path path, boolean stopIntakeOnTheWay) {
+        Pose end = path.endPose();
+        double t0 = clock.seconds(), endedAt = -1;
+        follower.follow(path);
+        while (opModeIsActive()) {
+            tick();
+            double now = clock.seconds();
+            if (stopIntakeOnTheWay && now - t0 > 0.7) { setIntake(false); flowerArm(false); }
+            Pose at = follower.pose();
+            if (Double.isNaN(at.x()) || Double.isNaN(at.y()) || Double.isNaN(at.heading())) return fail("odometry gave no position");
+            double off = at.distance(end);
+            double turnOff = Math.abs(Math.toDegrees(Math.IEEEremainder(at.heading() - end.heading(), 2 * Math.PI)));
+            if (!follower.following()) {
+                if (endedAt < 0) endedAt = now;
+                boolean settled = off < ARRIVE_IN && turnOff < ARRIVE_DEG
+                        && follower.velocity().toVector2D().magnitude() < ARRIVE_IPS;
+                if (settled) return true;
+            }
+            if ((endedAt >= 0 && now - endedAt > SETTLE_MAX_S) || now - t0 > MOVE_MAX_S) {
+                if (off > LOST_IN) return fail(String.format("%.0f in off target", off));
+                follower.hold(end);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean fail(String why) {
+        problem = step + ": " + why;
+        follower.stop();
+        setIntake(false);
+        return false;
+    }
+
+    /** One pass of everything that must keep running: odometry + driving, launcher, intake, telemetry. */
+    private void tick() {
+        follower.update();
+        launcher.update();
+        applyIntake();
+        telemetry.addData("Step", "%s   %.1f s", step, clock.seconds());
+        telemetry.addData("Pose", follower.pose());
+        telemetry.addData("First shot was from", firstShot + " (other shots: " + SHOOT_GAP_IN + ")");
+        if (!problem.isEmpty()) telemetry.addData("STOPPED", problem);
+        telemetry.update();
+    }
+
+    private void setIntake(boolean on) { intakeOn = on; }
+
+    /** The intake pauses while the launcher runs, as in TeleOp: lowering needs the battery. */
+    private void applyIntake() {
+        double power = intakeOn && !launcher.isRunning() ? INTAKE_POWER : 0.0;
+        if (intake != null) intake.setPower(power);
+        if (extension != null) extension.setPower(power);
+    }
+
+    private void flowerArm(boolean down) {
+        if (servo0 != null) servo0.setPosition(down ? ARM_FLOWER_SERVO0 : ARM_UP_SERVO0);
+        if (servo != null) servo.setPosition(down ? ARM_FLOWER_SERVO : ARM_UP_SERVO);
+    }
+
+    private DcMotor motor(String name) {
+        DcMotor m = hardwareMap.tryGet(DcMotor.class, name);   // skipped if it is not in the configuration
+        if (m != null) m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        return m;
+    }
+}
