@@ -49,7 +49,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     static final double SHOOT_GAP_IN = 23.625;
     /** The first drive and every shot act as if the battery were at this voltage: the run that tipped was at about 11 V
      *  (Rishaan). Fuller batteries get less power; below it they run at full power and come up short. Lower = softer shot. */
-    static final double MATCH_VOLTS = 11.0;
+    static final double MATCH_VOLTS = 12.0;
     /** WALL start: the shot acts as if the battery were at this voltage. It has to carry ~12 in further than MATCH_VOLTS does.
      *  First guess, from the arc; tune it with the bumpers at INIT, then write the number that works here. The battery
      *  must be at least this full. */
