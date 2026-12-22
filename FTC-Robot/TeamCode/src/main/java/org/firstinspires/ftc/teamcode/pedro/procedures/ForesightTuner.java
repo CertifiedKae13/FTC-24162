@@ -307,6 +307,12 @@ class StrafeVelocity extends TuningOpMode<Double> {
     }
 }
 
+/** Safety limits for the two deceleration tests. The speed-up also uses VelocityLimits. */
+class DecelerationLimits {
+    static double MAX_INCHES = 48.0;
+    static double MAX_COAST_SECONDS = 5.0;
+}
+
 class ForwardDeceleration extends TuningOpMode<Double> {
     Function<HardwareMap, Localizer> localizerFunction;
     Function<HardwareMap, Drivetrain> drivetrainFunction;
@@ -347,9 +353,25 @@ class ForwardDeceleration extends TuningOpMode<Double> {
 
         drivetrain.drive(power, false);
 
-        while (!stopping) {
+        ElapsedTime runTime = new ElapsedTime();
+        double peakVelocity = 0;
+
+        while (!stopping && opModeIsActive()) {
             localizer.update();
             double currentVelocity = localizer.twist().toVector2D().x();
+            peakVelocity = Math.max(peakVelocity, Math.abs(currentVelocity));
+            double traveled = Math.hypot(localizer.pose().x(), localizer.pose().y());
+            boolean notTracking = runTime.seconds() > VelocityLimits.TRACKING_CHECK_SECONDS
+                    && traveled < VelocityLimits.TRACKING_CHECK_INCHES;
+            if (traveled >= DecelerationLimits.MAX_INCHES || runTime.seconds() >= VelocityLimits.MAX_SECONDS
+                    || notTracking) {
+                drivetrain.stop();
+                throw new RuntimeException(String.format("Never reached %.1f in/s. Peak %.1f in/s, Pinpoint measured %.1f in. "
+                        + "After %.2f s: x %.1f in, y %.1f in, heading %.2f rad, vx %.1f, vy %.1f in/s.",
+                        velocity, peakVelocity, traveled, runTime.seconds(),
+                        localizer.pose().x(), localizer.pose().y(), localizer.pose().heading(),
+                        localizer.twist().toVector2D().x(), localizer.twist().toVector2D().y()));
+            }
             if (Math.abs(currentVelocity) > velocity) {
                 previousVelocity = currentVelocity;
                 previousTimeNano = System.nanoTime();
@@ -362,8 +384,9 @@ class ForwardDeceleration extends TuningOpMode<Double> {
         }
 
         boolean end = false;
+        ElapsedTime coastTime = new ElapsedTime();
 
-        while (!end) {
+        while (!end && opModeIsActive()) {
             localizer.update();
             drivetrain.stop(false);
             double currentVelocity = localizer.twist().toVector2D().x();
@@ -380,6 +403,9 @@ class ForwardDeceleration extends TuningOpMode<Double> {
 
             if (Math.abs(currentVelocity) <= 1) {
                 end = true;
+            } else if (coastTime.seconds() >= DecelerationLimits.MAX_COAST_SECONDS) {
+                throw new RuntimeException(String.format("Speed still %.1f in/s after coasting. Peak %.1f in/s. Check Pinpoint.",
+                        Math.abs(currentVelocity), Math.max(peakVelocity, Math.abs(previousVelocity))));
             }
         }
 
@@ -441,9 +467,25 @@ class StrafeDeceleration extends TuningOpMode<Double> {
 
         drivetrain.drive(power, false);
 
-        while (!stopping) {
+        ElapsedTime runTime = new ElapsedTime();
+        double peakVelocity = 0;
+
+        while (!stopping && opModeIsActive()) {
             localizer.update();
             double currentVelocity = localizer.twist().toVector2D().y();
+            peakVelocity = Math.max(peakVelocity, Math.abs(currentVelocity));
+            double traveled = Math.hypot(localizer.pose().x(), localizer.pose().y());
+            boolean notTracking = runTime.seconds() > VelocityLimits.TRACKING_CHECK_SECONDS
+                    && traveled < VelocityLimits.TRACKING_CHECK_INCHES;
+            if (traveled >= DecelerationLimits.MAX_INCHES || runTime.seconds() >= VelocityLimits.MAX_SECONDS
+                    || notTracking) {
+                drivetrain.stop();
+                throw new RuntimeException(String.format("Never reached %.1f in/s. Peak %.1f in/s, Pinpoint measured %.1f in. "
+                        + "After %.2f s: x %.1f in, y %.1f in, heading %.2f rad, vx %.1f, vy %.1f in/s.",
+                        velocity, peakVelocity, traveled, runTime.seconds(),
+                        localizer.pose().x(), localizer.pose().y(), localizer.pose().heading(),
+                        localizer.twist().toVector2D().x(), localizer.twist().toVector2D().y()));
+            }
             if (Math.abs(currentVelocity) > velocity) {
                 previousVelocity = currentVelocity;
                 previousTimeNano = System.nanoTime();
@@ -456,8 +498,9 @@ class StrafeDeceleration extends TuningOpMode<Double> {
         }
 
         boolean end = false;
+        ElapsedTime coastTime = new ElapsedTime();
 
-        while (!end) {
+        while (!end && opModeIsActive()) {
             drivetrain.stop(false);
             localizer.update();
             double currentVelocity = localizer.twist().toVector2D().y();
@@ -474,6 +517,9 @@ class StrafeDeceleration extends TuningOpMode<Double> {
 
             if (Math.abs(currentVelocity) <= 1) {
                 end = true;
+            } else if (coastTime.seconds() >= DecelerationLimits.MAX_COAST_SECONDS) {
+                throw new RuntimeException(String.format("Speed still %.1f in/s after coasting. Peak %.1f in/s. Check Pinpoint.",
+                        Math.abs(currentVelocity), Math.max(peakVelocity, Math.abs(previousVelocity))));
             }
         }
 
