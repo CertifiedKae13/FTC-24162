@@ -67,6 +67,10 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     static final double CORNER_PUSH_S = 1.4;          // then push on into the pollen this long, whatever the odometry says
     static final double CORNER_PUSH_POWER = 0.3;      // forward power of that push
     static final double CORNER_SIDE_POWER = 0.15;     // and toward the side wall, to reach the pollen nearest the corner
+    /** The intake keeps spinning this long into the drive to the shot (at the latest until the shot). On the first PR 3 run it
+     *  stopped after 0.7 s with three pollen still under the bottom roller, and they fell out right then. */
+    static final double INTAKE_WHILE_LEAVING_S = 3.0;
+    static final double FLOWER_ARM_UP_S = 0.7;        // the flower arm lifts this long after leaving
     static final double FLOWER_INTAKE_S = 1.7;        // intake time once against a flower, SOLO
     static final double FLOWER_INTAKE_PARTNER_S = 1.2;   // PARTNER has less time
 
@@ -454,7 +458,8 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         while (opModeIsActive()) {
             tick();
             double now = clock.seconds();
-            if (toShoot && now - t0 > 0.7) { setIntake(false); flowerArm(false); }
+            if (toShoot && now - t0 > FLOWER_ARM_UP_S) flowerArm(false);
+            if (toShoot && now - t0 > INTAKE_WHILE_LEAVING_S) setIntake(false);
             Pose at = follower.pose();
             if (Double.isNaN(at.x()) || Double.isNaN(at.y()) || Double.isNaN(at.heading())) return fail("odometry gave no position");
             double off = at.distance(end);
