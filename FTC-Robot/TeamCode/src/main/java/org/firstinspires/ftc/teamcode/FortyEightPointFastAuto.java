@@ -34,8 +34,8 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
  * WHERE IT IS FASTER than FortyEightPointAuto:
  *  - The arm comes down while the robot drives to the next pickup. It stood still for that after both earlier shots.
  *  - It stands still for less time before a shot (AIM_S).
- *  - The later corner pushes go back in faster and end once the robot has been against the wall for CORNER_PRESSED_S.
- *  - Higher top speed (DRIVE_SPEED_IPS), and a shorter stop at a flower (FLOWER_INTAKE_S).
+ *  - It stops for less time at a flower (FLOWER_INTAKE_S).
+ * The corner pickup and the driving speed are the same: changing them saved next to nothing in the simulator.
  *
  * INIT, gamepad 1: right / left bumper = wall shot stronger / softer.
  *                  D-pad left = corner first, right = side-wall flower first (faster, but needs the flower mechanism).
@@ -67,10 +67,7 @@ public class FortyEightPointFastAuto extends LinearOpMode {
     // Three bites, all needed: the third one got the last pollen on the 48 point run. Pressed against the wall the pollen are
     // pinned and only climb once the robot eases off, so: push, ease back slowly, push again.
     static final double CORNER_PUSH_S = 0.5;          // first push, whatever the odometry says
-    static final double CORNER_REPUSH_S = 1.3;        // the later pushes, including the way back in, at the longest
-    static final double CORNER_PRESSED_S = 0.4;       // a later push ends once the robot has stood against the wall this long
-    static final double CORNER_RETURN_S = 0.35;       // the first part of a later push, still clear of the pollen, goes faster:
-    static final double CORNER_RETURN_POWER = 0.45;   // forward power of that part
+    static final double CORNER_REPUSH_S = 1.3;        // the later pushes, including the ~0.8 s to get back in
     static final double CORNER_WALL_GAP_IN = 0.3;     // gap to the side wall when lining up for them; the side push closes it
     static final double CORNER_THIRD_FACING_DEG = 265.0;   // third bite, turned a little toward the side wall so the rollers sit closer to it
     static final double CORNER_THIRD_BY_S = 9.5;      // skip the third bite after this time, so tip 2 and parking still fit
@@ -85,7 +82,7 @@ public class FortyEightPointFastAuto extends LinearOpMode {
     static final double FLOWER_INTAKE_S = 1.5;        // intake time once against a flower
 
     // ===== SPEEDS (inches per second). The robot's own top speed is about 52 forward, 37 sideways =====
-    static final double DRIVE_SPEED_IPS = 54.0;       // between stops, turns included; lower it if the robot slides or misses its spots
+    static final double DRIVE_SPEED_IPS = 48.0;       // between stops, turns included; lower it if the robot slides or misses its spots
     static final double WALL_SPEED_IPS = 20.0;        // the last bit into the wall or a flower
 
     static final double AIM_S = 0.3;                  // stand still this long before each later shot
@@ -123,8 +120,6 @@ public class FortyEightPointFastAuto extends LinearOpMode {
     static final double LOST_IN = 6.0;                // further off than this after a move = something is wrong, stop
     static final double MOVE_MAX_S = 6.0;
     static final double BLOCKED_IN = 3.0, BLOCKED_S = 0.3;   // this close and not moving for this long = up against something, go on
-
-    static final double PRESSED_IPS = 1.5;            // slower than this during a corner push = against the wall
 
     private static final double NORTH = Math.toRadians(90), WEST = Math.toRadians(180), SOUTH = Math.toRadians(270);
 
@@ -396,7 +391,7 @@ public class FortyEightPointFastAuto extends LinearOpMode {
         Path back = line(follower.pose(), lineUp).heading(sweep(cornerHeading, heading, 0.0, 0.8));
         cornerHeading = heading;
         if (!go(at(CORNER_LEAVE_IPS, back), To.PICK_UP)) return false;
-        pushBackIn();
+        pushIntoCorner(CORNER_REPUSH_S);
         return opModeIsActive();
     }
 
@@ -408,23 +403,6 @@ public class FortyEightPointFastAuto extends LinearOpMode {
         double until = clock.seconds() + seconds;
         follower.manual(matched(CORNER_PUSH_POWER), -matched(CORNER_SIDE_POWER), 0.0);
         while (opModeIsActive() && clock.seconds() < until) tick();
-    }
-
-    /** A later push: quickly back to the pollen, then as gently as the first one until the robot has been against the wall a while. */
-    private void pushBackIn() {
-        double t0 = clock.seconds(), movedAt = t0;
-        boolean pressing = false;
-        follower.manual(matched(CORNER_RETURN_POWER), -matched(CORNER_SIDE_POWER), 0.0);
-        while (opModeIsActive() && clock.seconds() - t0 < CORNER_REPUSH_S) {
-            tick();
-            double now = clock.seconds();
-            if (!pressing && now - t0 > CORNER_RETURN_S) {
-                follower.manual(matched(CORNER_PUSH_POWER), -matched(CORNER_SIDE_POWER), 0.0);
-                pressing = true;
-            }
-            if (!pressing || follower.velocity().toVector2D().magnitude() > PRESSED_IPS) movedAt = now;
-            if (now - movedAt > CORNER_PRESSED_S) return;
-        }
     }
 
     /** Stand still, then throw. The arm stays up. */
