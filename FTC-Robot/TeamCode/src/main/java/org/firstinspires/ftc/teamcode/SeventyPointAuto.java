@@ -55,7 +55,6 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      *  must be at least this full. */
     static final double WALL_SHOT_VOLTS = 12.5;
     static final double WALL_SHOT_STEP = 0.25;
-    static final double WALL_SERVO_WAIT_S = ShootThenForwardAuto.SERVO4_DELAY_SECONDS;   // servo4 needs this long before the shot
 
     static final double CORNER_SIDE_GAP_IN = 0.6;     // gap to the side wall when the drive to the corner ends
     static final double CORNER_PRESS_IN = -2.0;       // that drive aims this far past the wall (negative = short); the push does the rest
@@ -239,9 +238,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
             servo4.setPosition(ShootThenForwardAuto.SERVO4_START_POSITION
                     + ShootThenForwardAuto.SERVO4_MOVE_DEG / ShootThenForwardAuto.SERVO4_RANGE_DEG);
         }
-        if (wallStart) {
-            timed(0.0, WALL_SERVO_WAIT_S);
-        } else {
+        if (!wallStart) {   // WALL start shoots right away, while servo4 is still turning
             timed(0.0, ShootThenForwardAuto.SERVO4_DELAY_SECONDS);
             timed(matched(ShootThenForwardAuto.FORWARD_POWER), ShootThenForwardAuto.FORWARD_SECONDS);
             timed(0.0, ShootThenForwardAuto.SHOOT_DELAY_SECONDS);
