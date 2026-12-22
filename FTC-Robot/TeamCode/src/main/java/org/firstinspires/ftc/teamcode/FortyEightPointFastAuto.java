@@ -9,6 +9,7 @@ import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
 import com.pedropathing.paths.interpolator.Interpolator;
 import com.qualcomm.hardware.lynx.LynxModule;
+import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.Servo;
@@ -19,54 +20,52 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 /**
- * Kaeden's first tip, then a second tip (and a third with a partner), then park. Run it as SeventyPointRedAuto / SeventyPointBlueAuto.
+ * The 48 point auton, faster: two tips, leave and park. FortyEightPointAuto is the tested one; this is a separate copy, so
+ * nothing changed here can touch it. The same auto for red and blue: the field is the same turned 180 degrees, and every
+ * position is measured from the robot's own start spot.
  *
- * PLACE THE ROBOT the same way as for ShootIntakeShootRedAuto / BlueAuto: hopper end touching the wall, intake facing our hive,
- * centred on it. The paths assume that spot, so put it in the same place every time.
+ * PLACE THE ROBOT with the hopper end touching the wall, intake facing our hive, centred on it. The paths assume that spot.
  *
- *  1. First tip, two ways:
- *       WALL start (default): shoot all 4 from the starting spot with more power (WALL_SHOT_VOLTS), no drive first.
- *       DRIVE UP start: ShootThenForwardAuto's own sequence with its own numbers (servo4, wait, forward, wait, shoot).
- *         Tune it there; this auto follows, except that the battery is evened out (MATCH_VOLTS).
- *     ShooterArm brings the arm down like TeleOp does, and the drive to the corner replaces the strafe.
- *  2. Pick up 4 (corner, or the side-wall flower) and shoot them into the far cell.
- *  3. Pick up 4 from the far flower, then
- *       SOLO mode:    shoot them into the far cell too: 8 pollen        -> tip 2 (48 points with leave and park)
- *       PARTNER mode: shoot them into the near cell                     -> tip 3 (68 points)
+ *  1. Shoot the 4 preloads into the near cell from the wall (tip 1).
+ *  2. Take the 4 pollen from the corner in three pushes and shoot them into the far cell.
+ *  3. Take 4 from the far flower and shoot them into the far cell too: 8 pollen, tip 2.
  *  4. Park in the loading zone. It parks early if the clock says there is no time for the next step.
  *
- * PARTNER mode only works if the partner puts 4 in the far cell after tip 1 (makes tip 2) and 4 in the near cell after tip 2.
+ * WHERE IT IS FASTER than FortyEightPointAuto:
+ *  - The arm comes down while the robot drives to the next pickup. It stood still for that after both earlier shots.
+ *  - It stands still for less time before a shot (AIM_S).
+ *  - It stops for less time at a flower (FLOWER_INTAKE_S).
+ * The corner pickup and the driving speed are the same: changing them saved next to nothing in the simulator.
  *
- * INIT, gamepad 1: D-pad down = SOLO, up = PARTNER, left = corner first, right = side-wall flower first.
- *                  Y = WALL start, A = DRIVE UP start, right / left bumper = wall shot stronger / softer.
+ * INIT, gamepad 1: right / left bumper = wall shot stronger / softer.
+ *                  D-pad left = corner first, right = side-wall flower first (faster, but needs the flower mechanism).
  *
  * Coordinates are for RED: inches from the field centre, +X toward blue, +Y away from the audience, heading 0 = +X, CCW.
- * Blue is the same path rotated 180 degrees. The robot's position is the point midway between its four wheels.
+ * p() turns them 180 degrees into the blue frame, as in FortyEightPointAuto. The robot's position is the point midway
+ * between its four wheels.
  */
-public abstract class SeventyPointAuto extends LinearOpMode {
+@Autonomous(name = "48 point auton fast", group = "Competition")
+public class FortyEightPointFastAuto extends LinearOpMode {
     // ===== TUNE THESE AT THE FIELD =====
     /** Shooting distance: intake front to the floor point under the raised cell's lower lip (Rishaan's tape: 23 5/8). */
     static final double SHOOT_GAP_IN = 23.625;
-    /** The first drive and every shot act as if the battery were at this voltage: the run that tipped was at about 11 V
-     *  (Rishaan). Fuller batteries get less power; below it they run at full power and come up short. Lower = softer shot. */
+    /** Every shot after the first acts as if the battery were at this voltage. Fuller batteries get less power; below it they
+     *  run at full power and come up short. Lower = softer shot. */
     static final double MATCH_VOLTS = 12.0;
-    /** WALL start: the shot acts as if the battery were at this voltage. It has to carry ~12 in further than MATCH_VOLTS does.
-     *  First guess, from the arc; tune it with the bumpers at INIT, then write the number that works here. The battery
-     *  must be at least this full. */
+    /** The first shot acts as if the battery were at this voltage: it has to carry ~12 in further than the others. Tune it with
+     *  the bumpers at INIT, then write the number that works here. The battery must be at least this full. */
     static final double WALL_SHOT_VOLTS = 12.5;
     static final double WALL_SHOT_STEP = 0.25;
 
     static final double CORNER_SIDE_GAP_IN = 0.6;     // gap to the side wall when the drive to the corner ends
     static final double CORNER_PRESS_IN = -2.0;       // that drive aims this far past the wall (negative = short); the push does the rest
-    /** Facing in the corner after a WALL start: 270 = square to the wall the pollen touch. The rollers are ~3.5 in narrower
+    /** Facing in the corner: 270 = square to the wall the pollen touch. The rollers are ~3.5 in narrower
      *  than the robot on each side, so the pollen in the very corner holds the robot's right side off the wall; turned 10
      *  degrees less, the left side still gets in to the others. */
     static final double CORNER_FACING_DEG = 260.0;
     static final double FLOWER_PRESS_IN = 0.5;
-    // Three bites. Pressed against the wall the pollen are pinned and the rollers can't lift them; they only climb once the
-    // robot eases off (first PR 4 run). So: push, ease back slowly, push again. On the first PR 5 run the first bite got three;
-    // the last one sat ~3.9 in from the side wall, just outside the rollers, because the second bite stood 1 in off that wall.
-    // Now the second and third bites press against the side wall.
+    // Three bites, all needed: the third one got the last pollen on the 48 point run. Pressed against the wall the pollen are
+    // pinned and only climb once the robot eases off, so: push, ease back slowly, push again.
     static final double CORNER_PUSH_S = 0.5;          // first push, whatever the odometry says
     static final double CORNER_REPUSH_S = 1.3;        // the later pushes, including the ~0.8 s to get back in
     static final double CORNER_WALL_GAP_IN = 0.3;     // gap to the side wall when lining up for them; the side push closes it
@@ -80,14 +79,13 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      *  stopped after 0.7 s with three pollen still under the bottom roller, and they fell out right then. */
     static final double INTAKE_WHILE_LEAVING_S = 3.0;
     static final double FLOWER_ARM_UP_S = 0.7;        // the flower arm lifts this long after leaving
-    static final double FLOWER_INTAKE_S = 1.7;        // intake time once against a flower, SOLO
-    static final double FLOWER_INTAKE_PARTNER_S = 1.2;   // PARTNER has less time
+    static final double FLOWER_INTAKE_S = 1.5;        // intake time once against a flower
 
     // ===== SPEEDS (inches per second). The robot's own top speed is about 52 forward, 37 sideways =====
     static final double DRIVE_SPEED_IPS = 48.0;       // between stops, turns included; lower it if the robot slides or misses its spots
     static final double WALL_SPEED_IPS = 20.0;        // the last bit into the wall or a flower
 
-    static final double AIM_S = 0.5;                  // stand still this long before each later shot
+    static final double AIM_S = 0.3;                  // stand still this long before each later shot
 
     // ===== Robot, from the 3D model of the robot video (about 2% off) =====
     static final double FRONT_IN = 10.4;              // wheel midpoint to intake front
@@ -112,8 +110,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     static final double AUTO_S = 30.0;
     static final double SPARE_S = 0.7;                // aim to be finished this long before the end
     static final double PARK_FROM_FAR_S = 2.4;        // far shooting spot -> loading zone
-    static final double ROUND_TO_NEAR_S = 10.0;       // far cell -> far flower -> near cell, shot fired
-    static final double ROUND_TO_FAR_S = 8.0;         // far cell -> far flower -> far cell, shot fired
+    static final double ROUND_TO_FAR_S = 7.0;         // far cell -> far flower -> far cell, shot fired
 
     // ===== Arrival =====
     static final double ARRIVE_IN = 1.0, ARRIVE_DEG = 2.0, ARRIVE_IPS = 3.0;
@@ -128,21 +125,18 @@ public abstract class SeventyPointAuto extends LinearOpMode {
 
     private static final double SHOOT_Y = WALL - LIP_FROM_WALL_IN + SHOOT_GAP_IN + FRONT_IN;
 
-    // Poses for this alliance, filled in at INIT by p()
-    private Pose start, near, far, aboveCorner, corner, sideFlower, farFlower, park;
-
-    /** True for blue: every pose is rotated 180 degrees about the field centre. */
-    abstract boolean isBlue();
+    // Poses, filled in at INIT by p()
+    private Pose start, far, aboveCorner, corner, sideFlower, farFlower, park;
 
     private Follower follower;
-    private Drivetrain2 timedDrive;               // only for the first tip; Pedro drives everything after it
+    private Drivetrain2 timedDrive;               // holds the robot still for the first shot; Pedro drives everything after it
     private VoltageSensor voltageSensor;
     private Launcher launcher;                    // throws; the arm brings it back down
     private ShooterArm arm;
     private DcMotor intake, extension;
     private Servo servo0, servo;
     private boolean intakeOn;
-    private boolean partner = false, cornerFirst = true, wallStart = true, bumperHeld;
+    private boolean cornerFirst = true, bumperHeld;
     private double wallShotVolts = WALL_SHOT_VOLTS, cornerHeading;
     private final ElapsedTime clock = new ElapsedTime();
     private String step = "INIT", problem = "", firstShot = "";
@@ -161,7 +155,6 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         if (hardwareMap.voltageSensor.iterator().hasNext()) voltageSensor = hardwareMap.voltageSensor.iterator().next();
 
         start = p(HIVE_X, -WALL + BACK_IN, NORTH);
-        near = p(HIVE_X, -SHOOT_Y, NORTH);
         far = p(HIVE_X, SHOOT_Y, SOUTH);
         sideFlower = p(-FLOWER_FACE_IN + FRONT_IN - FLOWER_PRESS_IN, -FLOWER_ALONG_IN, WEST);
         farFlower = p(-FLOWER_ALONG_IN, FLOWER_FACE_IN - FRONT_IN + FLOWER_PRESS_IN, NORTH);
@@ -170,36 +163,28 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         telemetry.addLine("Calibrating: KEEP THE ROBOT STILL");
         telemetry.update();
         follower = Constants.create(hardwareMap);
-        timedDrive = new Drivetrain2(hardwareMap);   // after Pedro, so the first tip brakes exactly as in ShootThenForwardAuto
+        timedDrive = new Drivetrain2(hardwareMap);   // after Pedro, so the robot brakes during the first shot
         follower.setPose(start);
 
         while (!isStarted() && !isStopRequested()) {
-            if (gamepad1.dpad_up) partner = true;
-            if (gamepad1.dpad_down) partner = false;
             if (gamepad1.dpad_left) cornerFirst = true;
             if (gamepad1.dpad_right) cornerFirst = false;
-            if (gamepad1.y) wallStart = true;
-            if (gamepad1.a) wallStart = false;
             boolean stronger = gamepad1.right_bumper, softer = gamepad1.left_bumper;
             if (!bumperHeld && stronger != softer) wallShotVolts += stronger ? WALL_SHOT_STEP : -WALL_SHOT_STEP;
             bumperHeld = stronger || softer;
             timedDrive.stop();
             follower.localizer.update();
-            telemetry.addData("Alliance", isBlue() ? "BLUE (start on the far wall)" : "RED (start on the audience wall)");
-            telemetry.addData("Mode (D-pad up/down)", partner ? "PARTNER: 3 tips" : "SOLO: 2 tips");
+            telemetry.addData("Alliance", "red or blue, same start spot on your own side");
             telemetry.addData("First pickup (D-pad left/right)", cornerFirst ? "CORNER" : "SIDE FLOWER");
-            telemetry.addData("First shot (Y/A)", wallStart ? "FROM THE WALL" : "DRIVE UP, then shoot");
-            if (wallStart) {
-                double v = volts();
-                telemetry.addData("Wall shot power (bumpers)", "%.2f V, battery %.1f V%s", wallShotVolts, v,
-                        v < wallShotVolts ? "  BATTERY TOO LOW, will fall short" : "");
-            }
+            double v = volts();
+            telemetry.addData("Wall shot power (bumpers)", "%.2f V, battery %.1f V%s", wallShotVolts, v,
+                    v < wallShotVolts ? "  BATTERY TOO LOW, will fall short" : "");
             telemetry.addData("Pose", follower.pose());
             telemetry.update();
         }
         if (isStopRequested()) return;
 
-        placeCorner(wallStart ? Math.toRadians(CORNER_FACING_DEG) : SOUTH);
+        placeCorner(Math.toRadians(CORNER_FACING_DEG));
 
         clock.reset();
         follower.setPose(start);                  // discard any drift from INIT
@@ -241,10 +226,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return -WALL + FRONT_IN * Math.abs(Math.sin(heading)) + HALF_WIDTH_IN * Math.abs(Math.cos(heading)) + gap;
     }
 
-    /**
-     * WALL start: shoot from where the robot stands. DRIVE UP start: ShootThenForwardAuto's sequence up to and including the
-     * shot, step for step and with its constants. Both matched to one battery voltage.
-     */
+    /** Shoot from where the robot stands. The arm starts down and comes back down on the way to the corner. */
     private void firstTip() {
         step = "tip 1";
         Servo servo4 = hardwareMap.tryGet(Servo.class, "servo4");
@@ -253,50 +235,24 @@ public abstract class SeventyPointAuto extends LinearOpMode {
             servo4.setPosition(ShootThenForwardAuto.SERVO4_START_POSITION
                     + ShootThenForwardAuto.SERVO4_MOVE_DEG / ShootThenForwardAuto.SERVO4_RANGE_DEG);
         }
-        if (!wallStart) {   // WALL start shoots right away, while servo4 is still turning
-            timed(0.0, ShootThenForwardAuto.SERVO4_DELAY_SECONDS);
-            timed(matched(ShootThenForwardAuto.FORWARD_POWER), ShootThenForwardAuto.FORWARD_SECONDS);
-            timed(0.0, ShootThenForwardAuto.SHOOT_DELAY_SECONDS);
-        }
-        if (!opModeIsActive()) return;
         Pose at = follower.pose();
         firstShot = String.format("%.1f in", Math.abs(at.y()) - FRONT_IN - (WALL - LIP_FROM_WALL_IN));
-        launcher.fire(matched(SHOT_POWER, wallStart ? wallShotVolts : MATCH_VOLTS), SHOT_SECONDS);
-        waitForLauncher();
-        arm.lower();
-        while (opModeIsActive() && arm.isBusy()) {
-            arm.update();
-            timed(0.0, 0.02);
+        launcher.fire(matched(SHOT_POWER, wallShotVolts), SHOT_SECONDS);
+        while (opModeIsActive() && launcher.isRunning()) {
+            timedDrive.stop();
+            follower.localizer.update();
+            launcher.update();
+            idle();
         }
+        arm.lower();
 
         // Hand the motors to Pedro, which was tuned with them coasting at zero power.
         for (String name : new String[]{"frontLeft", "frontRight", "backLeft", "backRight"})
             hardwareMap.get(DcMotor.class, name).setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
     }
 
-    /** Drive straight at `power` for `seconds` (0 = stand still), then stop. Pedro only watches the position. */
-    private void timed(double power, double seconds) {
-        double t0 = clock.seconds();
-        while (opModeIsActive() && clock.seconds() - t0 < seconds) {
-            if (power == 0.0) timedDrive.stop();
-            else timedDrive.drive(power, 0.0, 0.0, 1.0);
-            follower.localizer.update();
-            idle();
-        }
-        timedDrive.stop();
-    }
-
-    private void waitForLauncher() {
-        while (opModeIsActive() && launcher.isRunning()) {
-            launcher.update();
-            timed(0.0, 0.02);
-        }
-        launcher.stop();
-    }
-
     /**
-     * Power that acts like `power` on a MATCH_VOLTS battery. Read it while standing still: under load the voltage sags, and
-     * the battery of the run being matched sagged as well.
+     * Power that acts like `power` on a MATCH_VOLTS battery. Read it while standing still: under load the voltage sags.
      */
     private double matched(double power) { return matched(power, MATCH_VOLTS); }
 
@@ -309,37 +265,35 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     private double volts() { return voltageSensor == null ? Double.NaN : voltageSensor.getVoltage(); }
 
     private void runRoutine() {
-        // Start from where the timed move really left the robot.
-        Pose shotFrom = follower.pose();
         step = cornerFirst ? "corner pickup" : "side flower pickup";
-        if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? 0.0 : flowerSeconds())) return;
+        Pose shotFrom = follower.pose();
+        if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? 0.0 : FLOWER_INTAKE_S)) return;
         if (cornerFirst && !pickUpCorner()) return;
         step = "far cell";
         if (!go(cornerFirst ? cornerToFar(follower.pose()) : sideFlowerToFar(), To.SHOOT)) return;
-        shoot();
+        throwAll();
+        arm.lower();
 
-        if (timeLeft() < (partner ? ROUND_TO_NEAR_S : ROUND_TO_FAR_S + PARK_FROM_FAR_S)) {
-            park(false);
+        if (timeLeft() < ROUND_TO_FAR_S + PARK_FROM_FAR_S) {
+            park();
             return;
         }
         step = "far flower pickup";
-        if (!pickUp(toFarFlower(), true, flowerSeconds())) return;
-        step = partner ? "tip 3" : "tip 2";
+        if (!pickUp(toFarFlower(), true, FLOWER_INTAKE_S)) return;
+        step = "tip 2";
         // A tip is worth 20 and parking 5, so this shot is taken even if it leaves no time to park.
-        if (!go(partner ? farFlowerToNear() : farFlowerToFar(), To.SHOOT)) return;
+        if (!go(farFlowerToFar(), To.SHOOT)) return;
         throwAll();
-        park(partner);                            // park first, then lower the arm there
+        park();                                   // park first, then lower the arm there
         arm.lower();
     }
 
-    // ===== Paths. Coordinates are red; p() turns them for blue =====
+    // ===== Paths. Coordinates are red; p() turns them =====
 
     /** Turn left through west on the way, so the intake never swings toward the hive or across the centre line. */
     private Path toCorner(Pose from) {
-        Path drive = wallStart
-                // The hopper is on the wall and the corners need 13.6 in to swing: pull away from the wall first, then turn.
-                ? curve(from, p(-14, -46, NORTH), p(-36, -46, NORTH), aboveCorner).heading(sweep(NORTH, cornerHeading, 0.2, 0.85))
-                : line(from, aboveCorner).heading(sweep(NORTH, cornerHeading, 0.1, 0.75));
+        // The hopper is on the wall and the corners need 13.6 in to swing: pull away from the wall first, then turn.
+        Path drive = curve(from, p(-14, -46, NORTH), p(-36, -46, NORTH), aboveCorner).heading(sweep(NORTH, cornerHeading, 0.2, 0.85));
         return path(drive, slowly(line(aboveCorner, corner).constant(h(cornerHeading))));
     }
 
@@ -378,20 +332,6 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return path(line(farFlower, clear).heading(sweep(NORTH, WEST, 0.3, 1.0)), line(clear, far).heading(sweep(WEST, SOUTH, 0.0, 0.8)));
     }
 
-    private Path farFlowerToNear() {
-        Pose laneIn = p(LANE_X, 20, NORTH), laneOut = p(LANE_X, -24, NORTH);
-        return path(
-                curve(farFlower, p(-FLOWER_ALONG_IN, 42, NORTH), p(LANE_X, 44, NORTH), laneIn).constant(h(NORTH)),
-                line(laneIn, laneOut).constant(h(NORTH)),
-                curve(laneOut, p(LANE_X, -SHOOT_Y, NORTH), near).constant(h(NORTH)));
-    }
-
-    private Path nearToPark() {
-        Pose laneIn = p(LANE_X, -26, NORTH), laneOut = p(LANE_X, 8, NORTH);
-        return path(curve(near, p(LANE_X, -SHOOT_Y, NORTH), laneIn).constant(h(NORTH)), line(laneIn, laneOut).constant(h(NORTH)),
-                line(laneOut, park).constant(h(NORTH)));
-    }
-
     private Path farToPark() { return line(far, park).constant(h(SOUTH)); }
 
     private static Path slowly(Path path) { return at(WALL_SPEED_IPS, path); }
@@ -400,12 +340,12 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return path.with(Constants.foresightConfig.maxVelocityConstraint.at(inchesPerSecond));
     }
 
-    /** A red pose, turned 180 degrees about the field centre for blue. */
+    /** A red pose, turned 180 degrees about the field centre. */
     private Pose p(double x, double y, double heading) {
-        return isBlue() ? new Pose(-x, -y, h(heading)) : new Pose(x, y, heading);
+        return new Pose(-x, -y, h(heading));
     }
 
-    private double h(double redHeading) { return isBlue() ? redHeading + Math.PI : redHeading; }
+    private double h(double redHeading) { return redHeading + Math.PI; }
 
     /** Heading goes from a to b (plain difference, so the sign picks the turn direction) between two points of the path. */
     private Interpolator sweep(double redA, double redB, double fromT, double toT) {
@@ -418,22 +358,22 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     /** What a drive is for: it decides how exactly the robot must arrive. */
     private enum To { PICK_UP, SHOOT, PARK }
 
-    private void park(boolean fromNear) {
+    private void park() {
         step = "park";
         setIntake(false);
         flowerArm(false);
-        go(fromNear ? nearToPark() : farToPark(), To.PARK);
+        go(farToPark(), To.PARK);
         step = "done";
     }
 
     private double timeLeft() { return AUTO_S - SPARE_S - clock.seconds(); }
 
-    private double flowerSeconds() { return partner ? FLOWER_INTAKE_PARTNER_S : FLOWER_INTAKE_S; }
-
+    /** Drive to a pickup while the arm comes down, wait there until it is down, then stay for `seconds`. */
     private boolean pickUp(Path p, boolean flower, double seconds) {
         setIntake(true);
         flowerArm(flower);
         if (!go(p, To.PICK_UP)) return false;
+        while (opModeIsActive() && arm.isBusy()) tick();
         double until = clock.seconds() + seconds;
         while (opModeIsActive() && clock.seconds() < until) tick();
         return opModeIsActive();
@@ -442,7 +382,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     private boolean pickUpCorner() {
         pushIntoCorner(CORNER_PUSH_S);
         if (!biteAgain(SOUTH)) return false;
-        return partner || clock.seconds() > CORNER_THIRD_BY_S || biteAgain(Math.toRadians(CORNER_THIRD_FACING_DEG));
+        return clock.seconds() > CORNER_THIRD_BY_S || biteAgain(Math.toRadians(CORNER_THIRD_FACING_DEG));
     }
 
     /** Ease back so the rollers can lift what they hold, line up beside the side wall facing `heading`, push in again. */
@@ -463,16 +403,6 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         double until = clock.seconds() + seconds;
         follower.manual(matched(CORNER_PUSH_POWER), -matched(CORNER_SIDE_POWER), 0.0);
         while (opModeIsActive() && clock.seconds() < until) tick();
-    }
-
-    /**
-     * Shoot and stay there until the arm is down. Lowering takes the whole battery: on the second robot run the arm stayed up
-     * when it had to share it with the drive to the loading zone.
-     */
-    private void shoot() {
-        throwAll();
-        arm.lower();
-        while (opModeIsActive() && arm.isBusy()) tick();
     }
 
     /** Stand still, then throw. The arm stays up. */
