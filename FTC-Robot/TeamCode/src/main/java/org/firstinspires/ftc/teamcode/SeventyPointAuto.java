@@ -63,12 +63,16 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      *  degrees less, the left side still gets in to the others. */
     static final double CORNER_FACING_DEG = 260.0;
     static final double FLOWER_PRESS_IN = 0.5;
-    // Two bites. Pressed against the wall the pollen are pinned and the rollers can't lift them; they only climbed once the
-    // robot eased off (first PR 4 run). So: push, ease back slowly while squaring up, push again, ease out slowly.
+    // Three bites. Pressed against the wall the pollen are pinned and the rollers can't lift them; they only climb once the
+    // robot eases off (first PR 4 run). So: push, ease back slowly, push again. On the first PR 5 run the first bite got three;
+    // the last one sat ~3.9 in from the side wall, just outside the rollers, because the second bite stood 1 in off that wall.
+    // Now the second and third bites press against the side wall.
     static final double CORNER_PUSH_S = 0.5;          // first push, whatever the odometry says
-    static final double CORNER_PUSH_2_S = 0.9;        // second push, including the ~0.4 s to get back in
-    static final double CORNER_SQUARE_GAP_IN = 1.0;   // gap to the side wall for the second push, square to the wall
-    static final double CORNER_BACK_IN = 6.0;         // aim of the ease back after each push; it goes on ~1.5 in before that
+    static final double CORNER_REPUSH_S = 1.3;        // the later pushes, including the ~0.8 s to get back in
+    static final double CORNER_WALL_GAP_IN = 0.3;     // gap to the side wall when lining up for them; the side push closes it
+    static final double CORNER_THIRD_FACING_DEG = 265.0;   // third bite, turned a little toward the side wall so the rollers sit closer to it
+    static final double CORNER_THIRD_BY_S = 9.5;      // skip the third bite after this time, so tip 2 and parking still fit
+    static final double CORNER_BACK_IN = 6.0;         // aim of the ease back after a push; it goes on ~1.5 in before that
     static final double CORNER_LEAVE_IPS = 12.0;      // and how fast: quicker than this can pull the pollen out of the rollers
     static final double CORNER_PUSH_POWER = 0.3;      // forward power of that push
     static final double CORNER_SIDE_POWER = 0.15;     // and toward the side wall, to reach the pollen nearest the corner
@@ -125,7 +129,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     private static final double SHOOT_Y = WALL - LIP_FROM_WALL_IN + SHOOT_GAP_IN + FRONT_IN;
 
     // Poses for this alliance, filled in at INIT by p()
-    private Pose start, near, far, aboveCorner, corner, backedOff, sideFlower, farFlower, park;
+    private Pose start, near, far, aboveCorner, corner, sideFlower, farFlower, park;
 
     /** True for blue: every pose is rotated 180 degrees about the field centre. */
     abstract boolean isBlue();
@@ -219,11 +223,22 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     /** The corner pose for a red heading, from where the robot's front corners end up at that angle. */
     private void placeCorner(double heading) {
         cornerHeading = heading;
-        double forwardX = Math.abs(Math.cos(heading)), forwardY = Math.abs(Math.sin(heading));
-        double x = -WALL + FRONT_IN * forwardX + HALF_WIDTH_IN * forwardY + CORNER_SIDE_GAP_IN;
-        corner = p(x, -WALL + FRONT_IN * forwardY + HALF_WIDTH_IN * forwardX - CORNER_PRESS_IN, heading);
+        double x = cornerX(heading, CORNER_SIDE_GAP_IN);
+        corner = p(x, cornerY(heading, -CORNER_PRESS_IN), heading);
         aboveCorner = p(x + 1, -51, heading);
-        backedOff = p(-WALL + HALF_WIDTH_IN + CORNER_SQUARE_GAP_IN, -WALL + FRONT_IN + CORNER_BACK_IN, SOUTH);
+    }
+
+    private Pose besideWall(double heading) {
+        return p(cornerX(heading, CORNER_WALL_GAP_IN), cornerY(heading, CORNER_BACK_IN), heading);
+    }
+
+    /** Red x with the robot's front right corner `gap` in from the side wall; y with its front left corner `gap` in from the wall the pollen touch. */
+    private static double cornerX(double heading, double gap) {
+        return -WALL + FRONT_IN * Math.abs(Math.cos(heading)) + HALF_WIDTH_IN * Math.abs(Math.sin(heading)) + gap;
+    }
+
+    private static double cornerY(double heading, double gap) {
+        return -WALL + FRONT_IN * Math.abs(Math.sin(heading)) + HALF_WIDTH_IN * Math.abs(Math.cos(heading)) + gap;
     }
 
     /**
@@ -336,8 +351,9 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     /** Back up our side of the field. The robot already faces the right way for the far shot. */
     private Path cornerToFar(Pose from) {
         Pose lane = p(LANE_X, -8, SOUTH);
-        return path(at(CORNER_LEAVE_IPS, line(from, backedOff).constant(h(SOUTH))),
-                curve(backedOff, p(-59, -42, SOUTH), p(LANE_X, -34, SOUTH), lane).constant(h(SOUTH)), laneToFar(lane));
+        Pose clear = p(-WALL + HALF_WIDTH_IN + 1.0, -WALL + FRONT_IN + CORNER_BACK_IN, SOUTH);
+        return path(at(CORNER_LEAVE_IPS, line(from, clear).heading(sweep(cornerHeading, SOUTH, 0.0, 0.8))),
+                curve(clear, p(-59, -42, SOUTH), p(LANE_X, -34, SOUTH), lane).constant(h(SOUTH)), laneToFar(lane));
     }
 
     private Path sideFlowerToFar() {
@@ -424,9 +440,18 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     }
 
     private boolean pickUpCorner() {
-        pushIntoCorner(CORNER_PUSH_S, CORNER_SIDE_POWER);
-        if (!go(at(CORNER_LEAVE_IPS, line(follower.pose(), backedOff).heading(sweep(cornerHeading, SOUTH, 0.0, 0.8))), To.PICK_UP)) return false;
-        pushIntoCorner(CORNER_PUSH_2_S, 0.0);     // already lined up beside the side wall
+        pushIntoCorner(CORNER_PUSH_S);
+        if (!biteAgain(SOUTH)) return false;
+        return partner || clock.seconds() > CORNER_THIRD_BY_S || biteAgain(Math.toRadians(CORNER_THIRD_FACING_DEG));
+    }
+
+    /** Ease back so the rollers can lift what they hold, line up beside the side wall facing `heading`, push in again. */
+    private boolean biteAgain(double heading) {
+        Pose lineUp = besideWall(heading);
+        Path back = line(follower.pose(), lineUp).heading(sweep(cornerHeading, heading, 0.0, 0.8));
+        cornerHeading = heading;
+        if (!go(at(CORNER_LEAVE_IPS, back), To.PICK_UP)) return false;
+        pushIntoCorner(CORNER_REPUSH_S);
         return opModeIsActive();
     }
 
@@ -434,9 +459,9 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      * On the first robot run the robot stopped about one pollen short of the wall, with the rollers just touching. So the last
      * bit is a push by power, not by position. The corner is on the robot's right.
      */
-    private void pushIntoCorner(double seconds, double sidePower) {
+    private void pushIntoCorner(double seconds) {
         double until = clock.seconds() + seconds;
-        follower.manual(matched(CORNER_PUSH_POWER), -matched(sidePower), 0.0);
+        follower.manual(matched(CORNER_PUSH_POWER), -matched(CORNER_SIDE_POWER), 0.0);
         while (opModeIsActive() && clock.seconds() < until) tick();
     }
 
