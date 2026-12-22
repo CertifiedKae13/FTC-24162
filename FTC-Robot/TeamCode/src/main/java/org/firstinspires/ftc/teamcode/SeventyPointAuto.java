@@ -45,10 +45,12 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     /** Shooting distance: intake front to the floor point under the raised cell's lower lip (Rishaan's tape: 23 5/8). */
     static final double SHOOT_GAP_IN = 23.625;
     static final double CORNER_X = -62.6;             // sideways position in the corner; -63.2 has the robot's side on the wall
-    static final double CORNER_PRESS_IN = 0.5;        // how far past "touching" to aim, so the intake really reaches the wall
+    static final double CORNER_PRESS_IN = -2.0;       // the drive to the corner aims this far past the wall (negative = short); the push does the rest
     static final double FLOWER_PRESS_IN = 0.5;
     static final double WALL_SPEED_IPS = 15.0;         // slow for the last bit into the wall or a flower
-    static final double CORNER_INTAKE_S = 0.8;        // intake time once in the corner
+    static final double CORNER_PUSH_S = 1.4;          // then push on into the pollen this long, whatever the odometry says
+    static final double CORNER_PUSH_POWER = 0.3;      // forward power of that push
+    static final double CORNER_SIDE_POWER = 0.15;     // and toward the side wall, to reach the pollen nearest the corner
     static final double FLOWER_INTAKE_S = 1.2;        // intake time once against a flower
 
     // ===== Robot, from the 3D model of the robot video (about 2% off) =====
@@ -82,6 +84,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
     static final double SETTLE_MAX_S = 0.6;           // after the path ends, wait at most this long to be exactly on the spot
     static final double LOST_IN = 6.0;                // further off than this after a move = something is wrong, stop
     static final double MOVE_MAX_S = 6.0;
+    static final double BLOCKED_IN = 3.0, BLOCKED_S = 0.3;   // this close and not moving for this long = up against something, go on
 
     private static final double NORTH = Math.toRadians(90), WEST = Math.toRadians(180), SOUTH = Math.toRadians(270);
 
@@ -219,7 +222,8 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         // Start from where the timed move really left the robot.
         Pose shotFrom = follower.pose();
         step = cornerFirst ? "corner pickup" : "side flower pickup";
-        if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? CORNER_INTAKE_S : FLOWER_INTAKE_S)) return;
+        if (!pickUp(cornerFirst ? toCorner(shotFrom) : toSideFlower(shotFrom), !cornerFirst, cornerFirst ? 0.0 : FLOWER_INTAKE_S)) return;
+        if (cornerFirst) pushIntoCorner();
         step = "far cell";
         if (!go(cornerFirst ? cornerToFar() : sideFlowerToFar(), true)) return;
         shoot();
@@ -330,6 +334,16 @@ public abstract class SeventyPointAuto extends LinearOpMode {
         return opModeIsActive();
     }
 
+    /**
+     * On the first robot run the robot stopped about one pollen short of the wall, with the rollers just touching. So the last
+     * bit is a push by power, not by position. The corner is on the robot's right.
+     */
+    private void pushIntoCorner() {
+        double until = clock.seconds() + CORNER_PUSH_S;
+        follower.manual(CORNER_PUSH_POWER, -CORNER_SIDE_POWER, 0.0);
+        while (opModeIsActive() && clock.seconds() < until) tick();
+    }
+
     /** Fire, then lower the arm while the next move is already running. */
     private void shoot() {
         while (opModeIsActive() && launcher.isRunning()) tick();   // still lowering from the last shot
@@ -346,7 +360,7 @@ public abstract class SeventyPointAuto extends LinearOpMode {
      */
     private boolean go(Path path, boolean stopIntakeOnTheWay) {
         Pose end = path.endPose();
-        double t0 = clock.seconds(), endedAt = -1;
+        double t0 = clock.seconds(), endedAt = -1, movedAt = t0;
         follower.follow(path);
         while (opModeIsActive()) {
             tick();
@@ -356,10 +370,13 @@ public abstract class SeventyPointAuto extends LinearOpMode {
             if (Double.isNaN(at.x()) || Double.isNaN(at.y()) || Double.isNaN(at.heading())) return fail("odometry gave no position");
             double off = at.distance(end);
             double turnOff = Math.abs(Math.toDegrees(Math.IEEEremainder(at.heading() - end.heading(), 2 * Math.PI)));
+            double speed = follower.velocity().toVector2D().magnitude();
+            if (speed > 1.0 || off > BLOCKED_IN) movedAt = now;
+            if (now - movedAt > BLOCKED_S && turnOff < 10) return true;
             if (!follower.following()) {
                 if (endedAt < 0) endedAt = now;
                 boolean settled = off < ARRIVE_IN && turnOff < ARRIVE_DEG
-                        && follower.velocity().toVector2D().magnitude() < ARRIVE_IPS;
+                        && speed < ARRIVE_IPS;
                 if (settled) return true;
             }
             if ((endedAt >= 0 && now - endedAt > SETTLE_MAX_S) || now - t0 > MOVE_MAX_S) {
